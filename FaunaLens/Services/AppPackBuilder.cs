@@ -14,7 +14,6 @@ namespace FaunaLens.Services;
 // mantém as imagens que ele já tem e baixa só imagens novas, priorizando espécies novas.
 public sealed class AppPackBuilder
 {
-    const string CountryCode = "BR";
     const int ThumbnailSize = 512;
     const int ThumbnailQuality = 82;
     const int MinImageBytes = 5_000;
@@ -64,7 +63,7 @@ public sealed class AppPackBuilder
 
         PackBuildSettings MakeSettings() => new()
         {
-            Country = CountryCode,
+            Country = options.Country,
             StateProvince = options.StateProvince,
             MaxSpecies = options.MaxSpecies,
             SearchPages = options.SearchPages,
@@ -135,12 +134,12 @@ public sealed class AppPackBuilder
             }
 
             using var gbif = new GbifClient { Log = log };
-            var where = string.IsNullOrWhiteSpace(options.StateProvince) ? "Brasil" : options.StateProvince;
+            var where = string.IsNullOrWhiteSpace(options.StateProvince) ? options.Country : options.StateProvince;
             log($"Descobrindo espécies no GBIF ({where})...");
 
             // Busca além das já existentes, para ainda sobrar espécies novas para trazer.
             var discovered = await gbif.DiscoverSpeciesAsync(
-                CountryCode,
+                options.Country,
                 options.StateProvince,
                 options.MaxSpecies + byId.Count,
                 1,
@@ -295,7 +294,7 @@ public sealed class AppPackBuilder
 
         var candidates = await gbif.SearchImagesAsync(
             species.ScientificName,
-            CountryCode,
+            options.Country,
             options.StateProvince,
             options.SearchPages,
             ct,

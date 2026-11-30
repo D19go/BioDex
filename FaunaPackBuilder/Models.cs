@@ -198,3 +198,25 @@ public sealed class PackBuildSettings
     public bool AllowBySa { get; set; }
     public int ImagesPerSpecies { get; set; }
 }
+
+// Facetas da busca do GBIF: usada para listar os estados/províncias de um país.
+public sealed class GbifFacetResponse
+{
+    [JsonPropertyName("facets")]
+    public List<GbifFacet> Facets { get; set; } = new();
+}
+
+public sealed class GbifFacet
+{
+    [JsonPropertyName("counts")]
+    public List<GbifFacetCount> Counts { get; set; } = new();
+}
+
+public sealed class GbifFacetCount
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+
+    [JsonPropertyName("count")]
+    public long Count { get; set; }
+}

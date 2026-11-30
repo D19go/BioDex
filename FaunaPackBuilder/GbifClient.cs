@@ -226,6 +226,24 @@ public sealed class GbifClient : IDisposable
         return result;
     }
 
+    // Estados/províncias com registros no país, do mais ao menos frequente. Usa a faceta stateProvince do GBIF.
+    // Devolve vazio se o país não tiver registros ou se o código não for de duas letras.
+    public async Task<List<string>> GetStateProvincesAsync(string country, CancellationToken ct = default)
+    {
+        var code = (country ?? "").Trim().ToUpperInvariant();
+        if (code.Length != 2 || !code.All(char.IsLetter))
+            return new List<string>();
+
+        var url = $"{ApiRoot}/occurrence/search?country={code}&limit=0&facet=stateProvince&facetLimit=300&facetMincount=1";
+        var result = await GetJsonAsync<GbifFacetResponse>(url, ct);
+        var counts = result?.Facets.FirstOrDefault()?.Counts ?? new List<GbifFacetCount>();
+        return counts
+            .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+            .OrderByDescending(c => c.Count)
+            .Select(c => c.Name.Trim())
+            .ToList();
+    }
+
     public async Task<byte[]> DownloadImageAsync(
         GbifOccurrence occurrence,
         GbifMedia media,

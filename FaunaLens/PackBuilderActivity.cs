@@ -7,6 +7,7 @@ using Android.Views;
 using Android.Widget;
 using FaunaLens.Models;
 using FaunaLens.Services;
+using FaunaPackBuilder;
 
 namespace FaunaLens;
 
@@ -22,7 +23,10 @@ public sealed class PackBuilderActivity : Activity
         "Baixa fotos licenciadas do GBIF para a região escolhida e gera os embeddings no seu celular. " +
         "Precisa de internet. A criação roda em segundo plano: você pode sair do app e acompanhar pela notificação.";
 
-    static readonly string[] Regions = BrazilRegions.SpinnerItems;
+    // Regiões do país escolhido. Brasil: lista offline. Outros países: estados que o GBIF tem para o país.
+    string[] regionItems = BrazilRegions.SpinnerItems;
+    string regionCountry = "BR";
+    EditText? countryInput;
 
     static readonly int[] SpeciesOptions = { 10, 25, 50, 100 };
     static readonly int[] ImageOptions = { 2, 3, 5, 10, 20, 30, 40, 50 };
@@ -158,8 +162,22 @@ public sealed class PackBuilderActivity : Activity
         nameInput = new EditText(this) { Text = target?.PackName ?? "Meu pack" };
         content.AddView(nameInput);
 
-        var rioGrandeIndex = Math.Max(0, Array.IndexOf(Regions, "Rio Grande do Sul"));
-        regionSpinner = AddSpinner(content, "Região", Regions, settings is null ? rioGrandeIndex : RegionIndex(settings.StateProvince));
+        var initialCountry = (settings?.Country ?? "BR").Trim().ToUpperInvariant();
+        regionCountry = initialCountry;
+        content.AddView(new TextView(this) { Text = "País (código de 2 letras: BR, AR, US...)" });
+        countryInput = new EditText(this) { Text = initialCountry };
+        content.AddView(countryInput);
+        var loadRegionsButton = new Button(this) { Text = "Carregar regiões deste país" };
+        loadRegionsButton.Click += (_, _) => _ = LoadRegionsAsync(countryInput.Text, null);
+        content.AddView(loadRegionsButton);
+
+        regionItems = IsBrazil(initialCountry)
+            ? BrazilRegions.SpinnerItems
+            : new[] { FaunaPackManager.WholeCountryLabel(initialCountry) };
+        var rioGrandeIndex = Math.Max(0, Array.IndexOf(regionItems, "Rio Grande do Sul"));
+        regionSpinner = AddSpinner(content, "Região", regionItems, settings is null ? rioGrandeIndex : RegionIndex(settings.StateProvince));
+        if (!IsBrazil(initialCountry) && settings is not null)
+            _ = LoadRegionsAsync(initialCountry, settings.StateProvince);
         speciesSpinner = AddSpinner(content, "Espécies (até)", Labels(SpeciesOptions), IndexOf(SpeciesOptions, settings?.MaxSpecies ?? 50, 2));
         imagesSpinner = AddSpinner(content, "Imagens por espécie (até 50)", Labels(ImageOptions), IndexOf(ImageOptions, target?.ReferencesPerSpecies ?? 2, 0));
         pagesSpinner = AddSpinner(content, "Páginas de busca no GBIF (300 registros cada)", Labels(PageOptions), IndexOf(PageOptions, settings?.SearchPages ?? 10, 2));
@@ -216,7 +234,7 @@ public sealed class PackBuilderActivity : Activity
         var species = SpeciesOptions[speciesSpinner.SelectedItemPosition];
         var images = ImageOptions[imagesSpinner.SelectedItemPosition];
         var time = PackTimeEstimate.Estimate(species, images);
-        var region = Regions[regionSpinner.SelectedItemPosition];
+        var region = regionItems[regionSpinner.SelectedItemPosition];
 
         estimateText.Text =
             $"Tempo estimado: ≈ {PackTimeEstimate.Format(time)} · {species} espécies · {images} imagens por espécie · {region}.\n" +
@@ -231,8 +249,56 @@ public sealed class PackBuilderActivity : Activity
         return index >= 0 ? index : fallback;
     }
 
-    static int RegionIndex(string? stateProvince) =>
-        string.IsNullOrWhiteSpace(stateProvince) ? 0 : Math.Max(0, Array.IndexOf(Regions, stateProvince));
+    int RegionIndex(string? stateProvince) =>
+        string.IsNullOrWhiteSpace(stateProvince) ? 0 : Math.Max(0, Array.IndexOf(regionItems, stateProvince));
+
+    static bool IsBrazil(string? country) => string.Equals(country?.Trim(), "BR", StringComparison.OrdinalIgnoreCase);
+
+    // Preenche o seletor de regiões do país digitado. Para outros países, busca os estados no GBIF.
+    async Task LoadRegionsAsync(string? country, string? selectedState)
+    {
+        var code = (country ?? "").Trim().ToUpperInvariant();
+        if (code.Length != 2 || !code.All(char.IsLetter))
+        {
+            ShowMessage("Use o código de 2 letras do país (BR, AR, US...).");
+            return;
+        }
+
+        if (IsBrazil(code))
+        {
+            SetRegionItems(code, BrazilRegions.SpinnerItems, selectedState);
+            return;
+        }
+
+        SetRegionItems(code, new[] { FaunaPackManager.WholeCountryLabel(code) }, null);
+        ShowMessage("Carregando os estados deste país no GBIF...");
+        try
+        {
+            using var gbif = new GbifClient { Log = _ => { } };
+            var states = await gbif.GetStateProvincesAsync(code, CancellationToken.None);
+            SetRegionItems(code, new[] { FaunaPackManager.WholeCountryLabel(code) }.Concat(states).ToArray(), selectedState);
+            ShowMessage(states.Count == 0
+                ? "O GBIF não tem registros com estado para este país. Você pode criar o pack do país inteiro."
+                : $"{states.Count} estados carregados.");
+        }
+        catch (Exception ex)
+        {
+            ShowMessage("Não consegui carregar os estados agora: " + ex.Message);
+        }
+    }
+
+    void SetRegionItems(string country, string[] items, string? selectedState)
+    {
+        regionCountry = country;
+        regionItems = items;
+        if (regionSpinner is null)
+            return;
+
+        regionSpinner.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, items);
+        var index = string.IsNullOrWhiteSpace(selectedState) ? 0 : Math.Max(0, Array.IndexOf(items, selectedState));
+        regionSpinner.SetSelection(index);
+        UpdateEstimate();
+    }
 
     static FaunaPackManifest? ReadPackManifest(string directory)
     {
@@ -291,11 +357,26 @@ public sealed class PackBuilderActivity : Activity
 
         RequestNotificationPermissionIfNeeded();
 
+        var country = (countryInput?.Text ?? "").Trim().ToUpperInvariant();
+        if (country.Length != 2 || !country.All(char.IsLetter))
+        {
+            ShowMessage("Use o código de 2 letras do país (BR, AR, US...).");
+            return;
+        }
+
+        // As regiões precisam ser do país escolhido: se o país mudou e a lista não foi recarregada, pede o recarregamento.
+        if (!string.Equals(country, regionCountry, StringComparison.OrdinalIgnoreCase))
+        {
+            ShowMessage("Você trocou o país. Toque em \"Carregar regiões deste país\" antes de criar o pack.");
+            return;
+        }
+
         var regionIndex = regionSpinner!.SelectedItemPosition;
         var options = new PackBuildOptions
         {
             PackName = name,
-            StateProvince = regionIndex == 0 ? "" : Regions[regionIndex],
+            Country = country,
+            StateProvince = regionIndex == 0 ? "" : regionItems[regionIndex],
             MaxSpecies = SpeciesOptions[speciesSpinner!.SelectedItemPosition],
             ImagesPerSpecies = ImageOptions[imagesSpinner!.SelectedItemPosition],
             SearchPages = PageOptions[pagesSpinner!.SelectedItemPosition],

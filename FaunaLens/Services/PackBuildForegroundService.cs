@@ -138,7 +138,8 @@ public sealed class PackBuildForegroundService : Service
                 if (baseline is not null)
                 {
                     if (baseline.Region.Length > 0)
-                        options.StateProvince = baseline.Region == BrazilRegions.WholeCountry ? "" : baseline.Region;
+                        options.Country = baseline.Country;
+                        options.StateProvince = baseline.Region == FaunaPackManager.WholeCountryLabel(baseline.Country) ? "" : baseline.Region;
                     var installed = await new FaunaPackReader().LoadInstalledAsync(baseline.DirectoryPath, roundToken);
                     before = Stats(installed);
                     journal.Log($"Já existe o pack \"{baseline.PackName}\" desta região: ele será ampliado, sem repetir imagens.");

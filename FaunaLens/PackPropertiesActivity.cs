@@ -65,7 +65,7 @@ public sealed class PackPropertiesActivity : Activity
 
         var region = settings is null
             ? "não informada"
-            : string.IsNullOrWhiteSpace(settings.StateProvince) ? BrazilRegions.WholeCountry : settings.StateProvince;
+            : FaunaPackManager.RegionLabel(settings.Country, settings.StateProvince) + $" · {settings.Country}";
 
         var created = DateTime.TryParse(manifest.CreatedUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var utc)
             ? utc.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture)

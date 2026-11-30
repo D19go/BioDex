@@ -10,7 +10,8 @@ public sealed record InstalledFaunaPack(
     int SpeciesCount,
     int ReferencesPerSpecies,
     string DirectoryPath,
-    string Region = "");
+    string Region = "",
+    string Country = "BR");
 
 public sealed class FaunaPackManager
 {
@@ -62,10 +63,13 @@ public sealed class FaunaPackManager
                 if (manifest is null || string.IsNullOrWhiteSpace(manifest.PackId))
                     continue;
 
+                var country = string.IsNullOrWhiteSpace(manifest.BuildSettings?.Country)
+                    ? "BR"
+                    : manifest.BuildSettings!.Country.Trim().ToUpperInvariant();
                 var stateProvince = manifest.BuildSettings?.StateProvince?.Trim();
                 var region = manifest.BuildSettings is null
                     ? string.Empty
-                    : string.IsNullOrWhiteSpace(stateProvince) ? BrazilRegions.WholeCountry : stateProvince;
+                    : RegionLabel(country, stateProvince);
 
                 output.Add(new InstalledFaunaPack(
                     manifest.PackId,
@@ -73,7 +77,8 @@ public sealed class FaunaPackManager
                     manifest.SpeciesCount,
                     manifest.ReferencesPerSpecies,
                     directory,
-                    region));
+                    region,
+                    country));
             }
             catch
             {
@@ -94,9 +99,21 @@ public sealed class FaunaPackManager
         if (!string.IsNullOrWhiteSpace(options.UpdatePackId))
             return packs.FirstOrDefault(pack => pack.PackId == options.UpdatePackId);
 
-        var region = string.IsNullOrWhiteSpace(options.StateProvince) ? BrazilRegions.WholeCountry : options.StateProvince;
-        return packs.FirstOrDefault(pack => pack.Region.Length > 0 && BrazilRegions.Same(pack.Region, region));
+        var region = RegionLabel(options.Country, options.StateProvince);
+        return packs.FirstOrDefault(pack =>
+            pack.Region.Length > 0
+            && string.Equals(pack.Country, options.Country, StringComparison.OrdinalIgnoreCase)
+            && BrazilRegions.Same(pack.Region, region));
     }
+
+    // Nome de exibição da região: o estado, ou "país inteiro" quando não há estado escolhido.
+    public static string RegionLabel(string country, string? stateProvince) =>
+        string.IsNullOrWhiteSpace(stateProvince) ? WholeCountryLabel(country) : stateProvince.Trim();
+
+    public static string WholeCountryLabel(string? country) =>
+        string.Equals(country, "BR", StringComparison.OrdinalIgnoreCase)
+            ? BrazilRegions.WholeCountry
+            : $"Todo o país ({(string.IsNullOrWhiteSpace(country) ? "BR" : country.Trim().ToUpperInvariant())})";
 
     public async Task<FaunaPackData> LoadAsync(
         string directoryPath,

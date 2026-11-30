@@ -13,6 +13,8 @@ public sealed class PackBuildOptions
     public const int MaxImagesPerSpecies = 50;
 
     public string PackName { get; set; } = "";
+    // Código ISO de duas letras (BR, AR, US...). Padrão: Brasil, como nas versões anteriores.
+    public string Country { get; set; } = "BR";
     public string StateProvince { get; set; } = "";
     public int MaxSpecies { get; set; } = 50;
     public int ImagesPerSpecies { get; set; } = 2;
@@ -25,6 +27,7 @@ public sealed class PackBuildOptions
     public PackBuildOptions Normalized() => new()
     {
         PackName = (PackName ?? "").Trim(),
+        Country = string.IsNullOrWhiteSpace(Country) ? "BR" : Country.Trim().ToUpperInvariant(),
         StateProvince = (StateProvince ?? "").Trim(),
         MaxSpecies = Math.Clamp(MaxSpecies, 1, 500),
         ImagesPerSpecies = Math.Clamp(ImagesPerSpecies, MinImagesPerSpecies, MaxImagesPerSpecies),
