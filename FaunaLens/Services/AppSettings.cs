@@ -12,6 +12,7 @@ public static class AppSettings
     const string PendingRegionKey = "region_pending";
     const string LastCheckKey = "region_last_check_ticks";
     const string FirstRunStageKey = "first_run_stage";
+    const string PhotoKeepKey = "photo_keep_recent";
 
     // Etapas da configuração inicial, feita na primeira abertura: nada, esperando o acesso a arquivos, baixando a IA.
     public const int FirstRunIdle = 0;
@@ -31,6 +32,13 @@ public static class AppSettings
 
     public static void SetThemeMode(string mode) =>
         Preferences()?.Edit()?.PutString(ThemeKey, ThemeModes.Normalize(mode))?.Apply();
+
+    // Quantas fotos capturadas manter (0 = todas). Padrão: as 5 mais recentes.
+    public static int GetPhotoKeepRecent() =>
+        Preferences()?.GetInt(PhotoKeepKey, PhotoRetention.KeepRecent) ?? PhotoRetention.KeepRecent;
+
+    public static void SetPhotoKeepRecent(int keep) =>
+        Preferences()?.Edit()?.PutInt(PhotoKeepKey, Math.Max(0, keep))?.Apply();
 
     public static bool IsAutoRegionEnabled() =>
         Preferences()?.GetBoolean(AutoRegionKey, false) ?? false;

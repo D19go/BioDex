@@ -20,6 +20,7 @@
     <Compile Include="..\FaunaLens\Services\ResultFormatter.cs" Link="Shared\ResultFormatter.cs" />
     <Compile Include="..\FaunaLens\Services\ModelLocation.cs" Link="Shared\ModelLocation.cs" />
     <Compile Include="..\FaunaLens\Services\PackBuildModels.cs" Link="Shared\PackBuildModels.cs" />
+    <Compile Include="..\FaunaLens\Services\PhotoRetention.cs" Link="Shared\PhotoRetention.cs" />
     <Compile Include="..\FaunaLens\Services\ThemeModes.cs" Link="Shared\ThemeModes.cs" />
     <Compile Include="..\FaunaLens\Services\RegionPackPlanner.cs" Link="Shared\RegionPackPlanner.cs" />
     <Compile Include="..\FaunaLens\Services\PackGrowthPolicy.cs" Link="Shared\PackGrowthPolicy.cs" />
