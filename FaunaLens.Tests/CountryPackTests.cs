@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FaunaLens.Services;
+using FaunaPackBuilder;
 using Xunit;
 
 namespace FaunaLens.Tests;
