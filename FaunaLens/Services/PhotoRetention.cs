@@ -27,13 +27,24 @@ public static class PhotoRetention
         if (keep <= 0)
             return Array.Empty<string>();
 
+        var ordered = photos
+            .OrderByDescending(photo => photo.Written)
+            .ThenBy(photo => photo.FullPath, StringComparer.Ordinal)
+            .ToList();
+
+        // A foto aberta ocupa uma das vagas antes de qualquer outra, mesmo que seja a mais antiga.
+        var reserved = ordered.Any(photo => string.Equals(photo.FullPath, exclude, StringComparison.Ordinal)) ? 1 : 0;
+        var slots = keep - reserved;
+
         var output = new List<string>();
-        var kept = 0;
-        foreach (var photo in photos.OrderByDescending(photo => photo.Written).ThenBy(photo => photo.FullPath, StringComparer.Ordinal))
+        foreach (var photo in ordered)
         {
-            if (string.Equals(photo.FullPath, exclude, StringComparison.Ordinal) || kept < keep)
+            if (string.Equals(photo.FullPath, exclude, StringComparison.Ordinal))
+                continue;
+
+            if (slots > 0)
             {
-                kept++;
+                slots--;
                 continue;
             }
 
