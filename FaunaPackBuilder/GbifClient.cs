@@ -240,7 +240,7 @@ public sealed class GbifClient : IDisposable
         return counts
             .Where(c => !string.IsNullOrWhiteSpace(c.Name))
             .OrderByDescending(c => c.Count)
-            .Select(c => c.Name.Trim())
+            .Select(c => c.Name!.Trim())
             .ToList();
     }
 
