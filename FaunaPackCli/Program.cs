@@ -1,13 +1,25 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using FaunaPackBuilder;
 
 namespace FaunaPackCli;
 
 // Gera um FaunaPack de uma classe de animais de um estado (ou país), sem interface.
-// Uso: dotnet run --project FaunaPackCli -c Release -- --class Aves --state "Paraná" --model m.onnx --output out/pack.faunapack
+// Retomável: o progresso fica na pasta de trabalho. Se o tempo acabar, sai com código 3 e o
+// workflow continua em outra execução a partir do mesmo progresso.
+//
+// Uso: dotnet run --project FaunaPackCli -c Release -- --class Aves --state "Paraná" --percent 10 --images 50 \
+//        --model m.onnx --output out/pack.faunapack --work work
+//
+// Códigos de saída: 0 completo (pack gravado), 1 erro, 3 incompleto (continuar), 4 sem progresso (parar).
 internal static class Program
 {
-    // Tempo máximo de execução do job, abaixo do limite de 6 h do GitHub Actions. Passado o prazo, grava o que já tem.
+    const int ExitComplete = 0;
+    const int ExitError = 1;
+    const int ExitIncomplete = 3;
+    const int ExitStalled = 4;
+
+    // Tempo máximo de cada execução, abaixo do limite de 6 h do GitHub Actions.
     static readonly TimeSpan RunBudget = TimeSpan.FromHours(5.25);
 
     static int Main(string[] args)
@@ -19,7 +31,7 @@ internal static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Erro: {ex.Message}");
-            return 1;
+            return ExitError;
         }
     }
 
@@ -31,10 +43,12 @@ internal static class Program
         var scientificClass = Required(values, "class");
         var modelPath = Required(values, "model");
         var outputPath = Required(values, "output");
-        var maxSpecies = GetInt(values, "max-species", 300);
-        var imagesPerSpecies = Math.Clamp(GetInt(values, "images", 2), 1, 50);
+        var imagesPerSpecies = Math.Clamp(GetInt(values, "images", 50), 1, 50);
         var searchPages = Math.Clamp(GetInt(values, "pages", 10), 1, 30);
+        var discoveryPages = Math.Clamp(GetInt(values, "discovery-pages", 30), 1, 30);
         var minOccurrences = Math.Max(1, GetInt(values, "min-occurrences", 1));
+        var percent = GetOptionalInt(values, "percent");
+        var maxSpecies = GetInt(values, "max-species", 300);
         var packName = Get(values, "name", $"{(state.Length == 0 ? country : state)} - {scientificClass}");
         var work = Get(values, "work", "work");
 
@@ -44,31 +58,62 @@ internal static class Program
             throw new FileNotFoundException("Modelo BioCLIP não encontrado.", modelPath);
 
         var deadline = DateTime.UtcNow + RunBudget;
-        Log($"Pack: {packName} | país {country} | estado '{state}' | classe {scientificClass} | até {maxSpecies} espécies, {imagesPerSpecies} imagens cada");
+        var speciesDir = Path.Combine(work, "species");
+        var catalogPath = Path.Combine(work, "catalog.json");
+        Directory.CreateDirectory(speciesDir);
 
         using var gbif = new GbifClient { Log = Log };
         using var encoder = new ImageEncoder(modelPath);
 
-        var catalog = await gbif.DiscoverSpeciesAsync(
-            country, state, maxSpecies, minOccurrences, searchPages, CancellationToken.None, Log, scientificClass);
-        Log($"Espécies candidatas: {catalog.Count}");
+        // Lista de espécies: fixada na primeira execução e reaproveitada nas seguintes.
+        CatalogState catalog;
+        if (File.Exists(catalogPath))
+        {
+            catalog = JsonSerializer.Deserialize<CatalogState>(File.ReadAllText(catalogPath))
+                ?? throw new InvalidOperationException("catalog.json inválido.");
+            Log($"Lista de espécies restaurada: {catalog.Species.Count} espécies.");
+        }
+        else
+        {
+            catalog = await BuildCatalogAsync(gbif, country, state, scientificClass, percent, maxSpecies, discoveryPages, minOccurrences);
+            catalog.Country = country;
+            catalog.State = state;
+            catalog.ScientificClass = scientificClass;
+            File.WriteAllText(catalogPath, JsonSerializer.Serialize(catalog));
+        }
 
-        var packs = new List<PackSpecies>();
-        foreach (var species in catalog)
+        Log($"Pack: {packName} | {catalog.Species.Count} espécies | até {imagesPerSpecies} imagens cada");
+
+        var pending = catalog.Species.Where(species => !File.Exists(SpeciesFile(speciesDir, species))).ToList();
+        Log($"Progresso: {catalog.Species.Count - pending.Count}/{catalog.Species.Count} espécies; faltam {pending.Count}.");
+
+        var newlyDone = 0;
+        foreach (var species in pending)
         {
             if (DateTime.UtcNow > deadline)
             {
-                Log("Prazo do job atingido: gravando o que já foi processado.");
+                Log("Tempo desta execução acabou: o progresso fica salvo para continuar.");
                 break;
             }
 
             var pack = await CollectAsync(gbif, encoder, species, country, state, searchPages, imagesPerSpecies, work);
-            if (pack.References.Count > 0)
-                packs.Add(pack);
-            else
+            SaveSpecies(speciesDir, pack);
+            newlyDone++;
+            if (pack.References.Count == 0)
                 Log($"  sem imagens liberadas: {species.ScientificName}");
         }
 
+        var remaining = catalog.Species.Count(species => !File.Exists(SpeciesFile(speciesDir, species)));
+        if (remaining > 0)
+        {
+            Log($"Parcial: {catalog.Species.Count - remaining}/{catalog.Species.Count} espécies processadas.");
+            return newlyDone == 0 ? ExitStalled : ExitIncomplete;
+        }
+
+        var packs = catalog.Species
+            .Select(species => LoadSpecies(speciesDir, species))
+            .Where(pack => pack.References.Count > 0)
+            .ToList();
         if (packs.Count == 0)
             throw new InvalidOperationException("Nenhuma espécie com imagem liberada para este pedido.");
 
@@ -83,7 +128,7 @@ internal static class Program
             {
                 Country = country,
                 StateProvince = state,
-                MaxSpecies = maxSpecies,
+                MaxSpecies = catalog.Species.Count,
                 SearchPages = searchPages,
                 AllowBySa = false,
                 ImagesPerSpecies = imagesPerSpecies
@@ -91,7 +136,35 @@ internal static class Program
 
         var megabytes = new FileInfo(outputPath).Length / 1024d / 1024d;
         Log($"Pack gravado: {outputPath} | {packs.Count} espécies | {megabytes:0.0} MB");
-        return 0;
+        return ExitComplete;
+    }
+
+    // Por percentual: descobre até 500 espécies, ordenadas por registros, e pega a porcentagem do topo.
+    static async Task<CatalogState> BuildCatalogAsync(
+        GbifClient gbif,
+        string country,
+        string state,
+        string scientificClass,
+        int? percent,
+        int maxSpecies,
+        int discoveryPages,
+        int minOccurrences)
+    {
+        if (percent is int share)
+        {
+            if (share < 1 || share > 100)
+                throw new ArgumentException("--percent precisa estar entre 1 e 100.");
+
+            var candidates = await gbif.DiscoverSpeciesAsync(
+                country, state, 500, minOccurrences, discoveryPages, CancellationToken.None, Log, scientificClass);
+            var target = Math.Max(1, (int)Math.Ceiling(candidates.Count * share / 100.0));
+            Log($"Descoberta: {candidates.Count} espécies; {share}% = {target}.");
+            return new CatalogState { Percent = share, Target = target, Species = candidates.Take(target).ToList() };
+        }
+
+        var species = await gbif.DiscoverSpeciesAsync(
+            country, state, maxSpecies, minOccurrences, discoveryPages, CancellationToken.None, Log, scientificClass);
+        return new CatalogState { Target = species.Count, Species = species };
     }
 
     static async Task<PackSpecies> CollectAsync(
@@ -174,6 +247,51 @@ internal static class Program
         return result;
     }
 
+    static string SpeciesFile(string speciesDir, SpeciesInput species) => Path.Combine(speciesDir, species.Id + ".json");
+
+    static void SaveSpecies(string speciesDir, PackSpecies pack)
+    {
+        var record = new SpeciesRecord
+        {
+            Species = pack.Species,
+            References = pack.References,
+            Embeddings = pack.Embeddings.Select(ToBase64).ToList()
+        };
+
+        var path = SpeciesFile(speciesDir, pack.Species);
+        var temporary = path + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(record));
+        File.Move(temporary, path, true);
+    }
+
+    static PackSpecies LoadSpecies(string speciesDir, SpeciesInput species)
+    {
+        var record = JsonSerializer.Deserialize<SpeciesRecord>(File.ReadAllText(SpeciesFile(speciesDir, species)))
+            ?? throw new InvalidOperationException($"Progresso inválido: {species.Id}");
+
+        return new PackSpecies
+        {
+            Species = record.Species,
+            References = record.References,
+            Embeddings = record.Embeddings.Select(FromBase64).ToList()
+        };
+    }
+
+    static string ToBase64(float[] vector)
+    {
+        var bytes = new byte[vector.Length * sizeof(float)];
+        Buffer.BlockCopy(vector, 0, bytes, 0, bytes.Length);
+        return Convert.ToBase64String(bytes);
+    }
+
+    static float[] FromBase64(string encoded)
+    {
+        var bytes = Convert.FromBase64String(encoded);
+        var vector = new float[bytes.Length / sizeof(float)];
+        Buffer.BlockCopy(bytes, 0, vector, 0, bytes.Length);
+        return vector;
+    }
+
     static Dictionary<string, string> ParseArgs(string[] args)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -199,6 +317,9 @@ internal static class Program
 
     static int GetInt(Dictionary<string, string> values, string key, int fallback) =>
         values.TryGetValue(key, out var value) && int.TryParse(value, out var number) ? number : fallback;
+
+    static int? GetOptionalInt(Dictionary<string, string> values, string key) =>
+        values.TryGetValue(key, out var value) && int.TryParse(value, out var number) ? number : null;
 
     static void Log(string message) => Console.WriteLine($"[{DateTime.UtcNow:HH:mm:ss}] {message}");
 }

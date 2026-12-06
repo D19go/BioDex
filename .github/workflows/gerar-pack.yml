@@ -1,7 +1,10 @@
 name: Gerar FaunaPack
 
 # Gera packs de uma região no GitHub, sem depender do celular ou do PC.
-# Cada classe roda em um job separado (limite de 6 h por job). Os packs saem como release.
+# - Cada classe roda em um job separado (limite de 6 h por job).
+# - Se o tempo acabar antes de completar, o progresso é salvo como artifact e uma nova execução
+#   é disparada automaticamente, até completar (limite de continuações: chain_index).
+# - Quando tudo estiver completo, os packs saem em um release.
 on:
   workflow_dispatch:
     inputs:
@@ -13,21 +16,30 @@ on:
         description: "Estado ou província (vazio = país inteiro)"
         required: false
         default: "Paraná"
-      max_species:
-        description: "Espécies por classe (as mais registradas)"
+      percent:
+        description: "Porcentagem das espécies da classe (as mais registradas): 1 a 100"
         required: true
-        default: "300"
+        default: "10"
       images_per_species:
         description: "Imagens por espécie (1 a 50)"
         required: true
-        default: "2"
+        default: "50"
       search_pages:
-        description: "Páginas de busca no GBIF (até 300 ocorrências cada)"
+        description: "Páginas de busca de imagens no GBIF (até 300 ocorrências cada)"
         required: true
         default: "10"
+      resume_run:
+        description: "Interno: execução anterior de onde continuar (deixe vazio)"
+        required: false
+        default: ""
+      chain_index:
+        description: "Interno: quantas continuações já foram feitas (deixe 0)"
+        required: false
+        default: "0"
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   pack:
@@ -39,12 +51,14 @@ jobs:
       matrix:
         class: [Aves, Mammalia, Reptilia, Amphibia, Actinopterygii]
     env:
+      GH_TOKEN: ${{ github.token }}
       PACK_COUNTRY: ${{ inputs.country }}
       PACK_STATE: ${{ inputs.state }}
       PACK_CLASS: ${{ matrix.class }}
-      PACK_MAX_SPECIES: ${{ inputs.max_species }}
+      PACK_PERCENT: ${{ inputs.percent }}
       PACK_IMAGES: ${{ inputs.images_per_species }}
       PACK_PAGES: ${{ inputs.search_pages }}
+      RESUME_RUN: ${{ inputs.resume_run }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -55,47 +69,140 @@ jobs:
           mkdir -p model
           curl -fsSL --retry 3 -o model/bioclip_image.onnx \
             "https://huggingface.co/m3r1al/naturalist-bioclip-v1/resolve/main/image_encoder.onnx?download=true"
+      - name: Restaurar o progresso da execução anterior
+        if: inputs.resume_run != ''
+        run: |
+          mkdir -p work stage
+          if gh run download "$RESUME_RUN" -R "$GITHUB_REPOSITORY" -n "state-$PACK_CLASS" -D stage 2>/dev/null; then
+            tar -xf stage/state.tar -C work
+            echo "Progresso de $PACK_CLASS restaurado da execução $RESUME_RUN."
+          else
+            echo "Sem progresso anterior para $PACK_CLASS; começando do zero."
+          fi
       - name: Gerar o pack da classe
         run: |
-          mkdir -p out
+          mkdir -p out status work
+          set +e
           dotnet run --project FaunaPackCli/FaunaPackCli.csproj -c Release -- \
             --country "$PACK_COUNTRY" \
             --state "$PACK_STATE" \
             --class "$PACK_CLASS" \
-            --max-species "$PACK_MAX_SPECIES" \
+            --percent "$PACK_PERCENT" \
             --images "$PACK_IMAGES" \
             --pages "$PACK_PAGES" \
             --model model/bioclip_image.onnx \
             --output "out/pack-${PACK_CLASS}.faunapack" \
             --work work
+          code=$?
+          set -e
+          case $code in
+            0) echo complete ;;
+            3) echo incomplete ;;
+            4) echo stalled ;;
+            *) echo error ;;
+          esac > "status/${PACK_CLASS}.txt"
+          cat "status/${PACK_CLASS}.txt"
+          if [ "$code" -eq 1 ]; then exit 1; fi
+      - name: Guardar o progresso
+        if: always()
+        run: |
+          mkdir -p work status
+          if [ ! -f "status/${PACK_CLASS}.txt" ]; then echo error > "status/${PACK_CLASS}.txt"; fi
+          tar -cf state.tar -C work .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: state-${{ matrix.class }}
+          path: state.tar
+          retention-days: 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: status-${{ matrix.class }}
+          path: status/${{ matrix.class }}.txt
+          retention-days: 2
       - uses: actions/upload-artifact@v4
         with:
           name: pack-${{ matrix.class }}
           path: out/*.faunapack
+          if-no-files-found: ignore
           retention-days: 7
 
-  release:
-    name: Publicar os packs
+  controle:
+    name: Publicar ou continuar
     needs: pack
     if: always()
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      PACK_COUNTRY: ${{ inputs.country }}
+      PACK_STATE: ${{ inputs.state }}
+      PACK_PERCENT: ${{ inputs.percent }}
+      PACK_IMAGES: ${{ inputs.images_per_species }}
+      PACK_PAGES: ${{ inputs.search_pages }}
+      CHAIN_INDEX: ${{ inputs.chain_index }}
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: status-*
+          path: status
+          merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
           pattern: pack-*
           path: packs
           merge-multiple: true
-      - name: Criar o release com os packs que terminaram
+        continue-on-error: true
+      - name: Decidir o que fazer
+        id: decidir
+        run: |
+          shopt -s nullglob
+          files=(status/*.txt)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "Nenhum status recebido das classes." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          incomplete=0
+          other=0
+          {
+            echo "## Resultado por classe"
+            for f in "${files[@]}"; do
+              s=$(cat "$f")
+              echo "- $(basename "$f" .txt): $s"
+              case "$s" in
+                complete) ;;
+                incomplete) incomplete=$((incomplete + 1)) ;;
+                *) other=$((other + 1)) ;;
+              esac
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "incomplete=$incomplete" >> "$GITHUB_OUTPUT"
+          echo "other=$other" >> "$GITHUB_OUTPUT"
+      - name: Publicar os packs (tudo completo)
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0'
         run: |
           shopt -s nullglob
           files=(packs/*.faunapack)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "Nenhum pack foi gerado."
-            exit 1
-          fi
-          tag="packs-${GITHUB_RUN_ID}"
-          gh release create "$tag" "${files[@]}" \
-            --title "FaunaPacks ${{ inputs.state }} (run ${GITHUB_RUN_ID})" \
+          if [ ${#files[@]} -eq 0 ]; then echo "Nenhum pack encontrado."; exit 1; fi
+          gh release create "packs-${GITHUB_RUN_ID}" "${files[@]}" \
+            -R "$GITHUB_REPOSITORY" \
+            --title "FaunaPacks ${PACK_STATE:-$PACK_COUNTRY} (${PACK_PERCENT}%)" \
             --notes "Packs gerados com dados do GBIF. Imagens CC0 ou CC BY; os créditos de cada imagem estão no manifest.json de cada pack."
+      - name: Continuar em uma nova execução
+        if: steps.decidir.outputs.incomplete != '0' && steps.decidir.outputs.other == '0' && fromJSON(inputs.chain_index) < 6
+        run: |
+          next=$((CHAIN_INDEX + 1))
+          gh workflow run gerar-pack.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f country="$PACK_COUNTRY" \
+            -f state="$PACK_STATE" \
+            -f percent="$PACK_PERCENT" \
+            -f images_per_species="$PACK_IMAGES" \
+            -f search_pages="$PACK_PAGES" \
+            -f resume_run="$GITHUB_RUN_ID" \
+            -f chain_index="$next"
+          echo "Continuação $next disparada a partir da execução $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
+      - name: Parar (erro, sem progresso ou limite de continuações)
+        if: steps.decidir.outputs.other != '0' || (steps.decidir.outputs.incomplete != '0' && fromJSON(inputs.chain_index) >= 6)
+        run: |
+          echo "Não há nova execução automática: veja o resultado por classe acima." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
