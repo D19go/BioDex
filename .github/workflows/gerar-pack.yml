@@ -1,0 +1,101 @@
+name: Gerar FaunaPack
+
+# Gera packs de uma região no GitHub, sem depender do celular ou do PC.
+# Cada classe roda em um job separado (limite de 6 h por job). Os packs saem como release.
+on:
+  workflow_dispatch:
+    inputs:
+      country:
+        description: "Código do país (duas letras)"
+        required: true
+        default: "BR"
+      state:
+        description: "Estado ou província (vazio = país inteiro)"
+        required: false
+        default: "Paraná"
+      max_species:
+        description: "Espécies por classe (as mais registradas)"
+        required: true
+        default: "300"
+      images_per_species:
+        description: "Imagens por espécie (1 a 50)"
+        required: true
+        default: "2"
+      search_pages:
+        description: "Páginas de busca no GBIF (até 300 ocorrências cada)"
+        required: true
+        default: "10"
+
+permissions:
+  contents: write
+
+jobs:
+  pack:
+    name: Pack ${{ matrix.class }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        class: [Aves, Mammalia, Reptilia, Amphibia, Actinopterygii]
+    env:
+      PACK_COUNTRY: ${{ inputs.country }}
+      PACK_STATE: ${{ inputs.state }}
+      PACK_CLASS: ${{ matrix.class }}
+      PACK_MAX_SPECIES: ${{ inputs.max_species }}
+      PACK_IMAGES: ${{ inputs.images_per_species }}
+      PACK_PAGES: ${{ inputs.search_pages }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Baixar o BioCLIP
+        run: |
+          mkdir -p model
+          curl -fsSL --retry 3 -o model/bioclip_image.onnx \
+            "https://huggingface.co/m3r1al/naturalist-bioclip-v1/resolve/main/image_encoder.onnx?download=true"
+      - name: Gerar o pack da classe
+        run: |
+          mkdir -p out
+          dotnet run --project FaunaPackCli/FaunaPackCli.csproj -c Release -- \
+            --country "$PACK_COUNTRY" \
+            --state "$PACK_STATE" \
+            --class "$PACK_CLASS" \
+            --max-species "$PACK_MAX_SPECIES" \
+            --images "$PACK_IMAGES" \
+            --pages "$PACK_PAGES" \
+            --model model/bioclip_image.onnx \
+            --output "out/pack-${PACK_CLASS}.faunapack" \
+            --work work
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ matrix.class }}
+          path: out/*.faunapack
+          retention-days: 7
+
+  release:
+    name: Publicar os packs
+    needs: pack
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pack-*
+          path: packs
+          merge-multiple: true
+      - name: Criar o release com os packs que terminaram
+        run: |
+          shopt -s nullglob
+          files=(packs/*.faunapack)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "Nenhum pack foi gerado."
+            exit 1
+          fi
+          tag="packs-${GITHUB_RUN_ID}"
+          gh release create "$tag" "${files[@]}" \
+            --title "FaunaPacks ${{ inputs.state }} (run ${GITHUB_RUN_ID})" \
+            --notes "Packs gerados com dados do GBIF. Imagens CC0 ou CC BY; os créditos de cada imagem estão no manifest.json de cada pack."

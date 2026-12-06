@@ -85,7 +85,8 @@ public sealed class GbifClient : IDisposable
         int minimumOccurrences,
         int maxPages,
         CancellationToken ct,
-        Action<string>? log = null)
+        Action<string>? log = null,
+        string scientificClass = "")
     {
         maximumSpecies = Math.Clamp(maximumSpecies, 1, 500);
         minimumOccurrences = Math.Clamp(minimumOccurrences, 1, 1000);
@@ -111,6 +112,7 @@ public sealed class GbifClient : IDisposable
                       $"?country={Uri.EscapeDataString(countryCode)}" +
                       (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
                       "&kingdom=Animalia" +
+                      (string.IsNullOrWhiteSpace(scientificClass) ? "" : $"&class={Uri.EscapeDataString(scientificClass)}") +
                       "&media_type=StillImage" +
                       "&occurrenceStatus=present" +
                       "&taxonRank=SPECIES" +

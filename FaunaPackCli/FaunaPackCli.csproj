@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Gera um FaunaPack sem interface, em Linux (GitHub Actions). Reusa o cliente do GBIF e o gravador do gerador Windows. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>FaunaPackCli</RootNamespace>
+    <AssemblyName>FaunaPackCli</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\FaunaPackBuilder\GbifClient.cs" Link="Shared\GbifClient.cs" />
+    <Compile Include="..\FaunaPackBuilder\Models.cs" Link="Shared\Models.cs" />
+    <Compile Include="..\FaunaPackBuilder\PackWriter.cs" Link="Shared\PackWriter.cs" />
+    <Compile Include="..\FaunaPackBuilder\GbifLicense.cs" Link="Shared\GbifLicense.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.0" />
+    <PackageReference Include="SkiaSharp" Version="2.88.8" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="2.88.8" />
+  </ItemGroup>
+</Project>

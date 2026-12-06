@@ -19,6 +19,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet test FaunaLens.Tests/FaunaLens.Tests.csproj -c Release --logger "trx;LogFileName=resultado.trx"
+      - run: dotnet build FaunaPackCli/FaunaPackCli.csproj -c Release
       - uses: actions/upload-artifact@v4
         if: always()
         with:
