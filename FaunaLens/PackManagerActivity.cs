@@ -41,7 +41,12 @@ public sealed class PackManagerActivity : Activity
         var scroll = new ScrollView(this);
         var content = new LinearLayout(this) { Orientation = Orientation.Vertical };
         scroll.AddView(content);
-        root.AddView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        root.AddView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // Botões fixos no rodapé, fora da rolagem.
+        var bottom = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        bottom.SetPadding(0, 16, 0, 0);
+        root.AddView(bottom, new LinearLayout.LayoutParams(-1, -2));
         SetContentView(BottomNavigation.Wrap(this, root));
 
         var title = new TextView(this) { Text = "Gerenciar FaunaPacks", TextSize = 24 };
@@ -60,11 +65,11 @@ public sealed class PackManagerActivity : Activity
 
         updateButton = new Button(this) { Text = "Atualizar pack selecionado com mais imagens", Enabled = false };
         updateButton.Click += (_, _) => RequestUpdate();
-        content.AddView(updateButton);
+        bottom.AddView(updateButton);
 
         propertiesButton = new Button(this) { Text = "Propriedades do pack selecionado", Enabled = false };
         propertiesButton.Click += (_, _) => OpenProperties();
-        content.AddView(propertiesButton);
+        bottom.AddView(propertiesButton);
 
         var autoTitle = new TextView(this) { Text = "Criação automática por região", TextSize = 18 };
         autoTitle.SetTypeface(null, Android.Graphics.TypefaceStyle.Bold);

@@ -49,7 +49,8 @@ internal static class Program
         var minOccurrences = Math.Max(1, GetInt(values, "min-occurrences", 1));
         var percent = GetOptionalInt(values, "percent");
         var maxSpecies = GetInt(values, "max-species", 300);
-        var packName = Get(values, "name", $"{(state.Length == 0 ? country : state)} - {scientificClass}");
+        // Nome no formato "Grupo - Estado" (ou país, quando não há estado).
+        var packName = Get(values, "name", $"{scientificClass} - {(state.Length == 0 ? country : state)}");
         var work = Get(values, "work", "work");
 
         if (country.Length != 2)

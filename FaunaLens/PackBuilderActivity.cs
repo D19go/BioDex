@@ -187,7 +187,15 @@ public sealed class PackBuilderActivity : Activity
         content.AddView(estimateText);
 
         // O tempo estimado é recalculado sempre que uma opção muda.
-        regionSpinner.ItemSelected += (_, _) => UpdateEstimate();
+        // Nome sugerido no formato "Grupo - Estado". Ao trocar de região, o nome sugerido acompanha a região.
+        regionSpinner.ItemSelected += (_, _) =>
+        {
+            UpdateEstimate();
+            if (target is null)
+                nameInput!.Text = $"Animais - {regionItems[regionSpinner.SelectedItemPosition]}";
+        };
+        if (target is null)
+            nameInput!.Text = $"Animais - {regionItems[regionSpinner.SelectedItemPosition]}";
         speciesSpinner.ItemSelected += (_, _) => UpdateEstimate();
         imagesSpinner.ItemSelected += (_, _) => UpdateEstimate();
         pagesSpinner.ItemSelected += (_, _) => UpdateEstimate();

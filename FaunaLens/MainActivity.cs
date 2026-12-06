@@ -1164,7 +1164,7 @@ public sealed class MainActivity : Activity
         // Região automática: 50 espécies, 50 fotos por espécie.
         PackBuildLauncher.Start(this, new PackBuildOptions
         {
-            PackName = $"{region} (automático)",
+            PackName = $"Animais - {region}",
             StateProvince = region,
             MaxSpecies = 50,
             ImagesPerSpecies = 50
