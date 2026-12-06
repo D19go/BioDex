@@ -96,6 +96,30 @@ public sealed class FaunaPackReader
         return new FaunaPackData(manifest, entries, packDirectory);
     }
 
+    // Leitura para a tela de propriedades: mostra o que o pack tem, mesmo que faltem imagens ou embeddings.
+    // Não valida as imagens nem o embedding.bin; espécies sem imagem aparecem com zero imagens.
+    public async Task<FaunaPackData> LoadForInspectionAsync(string packDirectory, CancellationToken cancellationToken = default)
+    {
+        if (!Directory.Exists(packDirectory)) throw new DirectoryNotFoundException("Pasta do FaunaPack não encontrada.");
+        var manifest = await ReadJsonAsync<FaunaPackManifest>(Path.Combine(packDirectory, "manifest.json"), cancellationToken);
+        var entries = await ReadJsonAsync<List<FaunaPackSpeciesEntry>>(Path.Combine(packDirectory, "species.json"), cancellationToken)
+            ?? new List<FaunaPackSpeciesEntry>();
+
+        if (manifest.SpeciesCount == 0) manifest.SpeciesCount = entries.Count;
+
+        var root = Path.GetFullPath(packDirectory) + Path.DirectorySeparatorChar;
+        foreach (var entry in entries)
+        {
+            entry.Species.ImagePaths = entry.References
+                .Where(reference => !string.IsNullOrWhiteSpace(reference.File))
+                .Select(reference => Path.GetFullPath(Path.Combine(packDirectory, reference.File.Replace('\\', '/').TrimStart('/'))))
+                .Where(path => path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+                .ToList();
+        }
+
+        return new FaunaPackData(manifest, entries, packDirectory);
+    }
+
     // Vetor de cada imagem (já normalizado), na ordem de species.json. Permite ampliar um pack
     // reaproveitando os embeddings que ele já tem, sem recalculá-los.
     public async Task<List<List<float[]>>> ReadReferenceEmbeddingsAsync(FaunaPackData data, CancellationToken cancellationToken = default)

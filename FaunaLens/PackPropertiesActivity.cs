@@ -46,7 +46,7 @@ public sealed class PackPropertiesActivity : Activity
 
         try
         {
-            var pack = await new FaunaPackReader().LoadInstalledAsync(directory);
+            var pack = await new FaunaPackReader().LoadForInspectionAsync(directory);
             Render(pack);
         }
         catch (Exception ex)
@@ -60,8 +60,9 @@ public sealed class PackPropertiesActivity : Activity
         var manifest = pack.Manifest;
         var settings = manifest.BuildSettings;
         var target = manifest.ReferencesPerSpecies;
-        var totalImages = pack.Entries.Sum(entry => entry.References.Count);
-        var partial = pack.Entries.Count(entry => entry.References.Count < target);
+        var totalImages = pack.Entries.Sum(entry => entry.Species.ImagePaths.Count);
+        var partial = pack.Entries.Count(entry => entry.Species.ImagePaths.Count < target);
+        var missing = pack.Entries.Sum(entry => entry.References.Count - entry.Species.ImagePaths.Count);
 
         var region = settings is null
             ? "não informada"
@@ -79,6 +80,10 @@ public sealed class PackPropertiesActivity : Activity
         summary += partial == 0
             ? $"\nTodas as espécies têm {target} imagens."
             : $"\n{partial} espécie(s) com menos de {target} imagens (pack parcial).";
+        if (missing > 0)
+            summary += $"\n{missing} imagem(ns) do pack não estão no aparelho.";
+        if (pack.Entries.Count == 0)
+            summary = "O pack não tem espécies.";
         AddText(summary);
 
         if (settings is not null)
@@ -93,7 +98,7 @@ public sealed class PackPropertiesActivity : Activity
         {
             var species = entry.Species;
             var name = string.IsNullOrWhiteSpace(species.CommonName) ? species.ScientificName : species.CommonName;
-            var count = entry.References.Count;
+            var count = entry.Species.ImagePaths.Count;
             var line = new TextView(this) { TextSize = 15 };
             line.Text = $"{name}\n{species.ScientificName} · {count} {(count == 1 ? "imagem" : "imagens")}";
             line.SetPadding(0, 12, 0, 4);
