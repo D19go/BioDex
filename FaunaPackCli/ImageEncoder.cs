@@ -44,7 +44,7 @@ public sealed class ImageEncoder : IDisposable
         var width = Math.Max(1, (int)Math.Round(source.Width * scale));
         var height = Math.Max(1, (int)Math.Round(source.Height * scale));
 
-        using var resized = source.Resize(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Opaque), new SKSamplingOptions(SKCubicResampler.Mitchell))
+        using var resized = source.Resize(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Opaque), SKFilterQuality.High)
             ?? throw new InvalidOperationException("Não foi possível redimensionar a imagem.");
         using var image = SKImage.FromBitmap(resized);
         using var data = image.Encode(SKEncodedImageFormat.Jpeg, quality);
@@ -58,7 +58,7 @@ public sealed class ImageEncoder : IDisposable
         var width = Math.Max(Size, (int)Math.Round(source.Width * scale));
         var height = Math.Max(Size, (int)Math.Round(source.Height * scale));
 
-        using var resized = source.Resize(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Opaque), new SKSamplingOptions(SKCubicResampler.Mitchell))
+        using var resized = source.Resize(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Opaque), SKFilterQuality.High)
             ?? throw new InvalidOperationException("Não foi possível redimensionar a imagem.");
 
         var left = Math.Max(0, (width - Size) / 2);
