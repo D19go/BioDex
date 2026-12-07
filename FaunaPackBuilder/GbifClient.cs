@@ -15,6 +15,8 @@ public sealed class GbifClient : IDisposable
     static readonly TimeSpan JsonTimeout = TimeSpan.FromSeconds(90);
     static readonly TimeSpan ImageTimeout = TimeSpan.FromSeconds(45);
     const int JsonAttempts = 3;
+    // O GBIF limita as requisições (429) e às vezes falha (5xx): espera e tenta de novo, sem tratar como página vazia.
+    const int RateLimitAttempts = 8;
 
     public GbifClient()
     {
@@ -366,8 +368,17 @@ public sealed class GbifClient : IDisposable
                 Log?.Invoke($"  GBIF sem resposta (tentativa {attempt}/{JsonAttempts}); tentando de novo...");
                 await Task.Delay(TimeSpan.FromSeconds(2), ct);
             }
+            catch (HttpRequestException ex) when (IsRetryableStatus(ex.StatusCode) && attempt < RateLimitAttempts)
+            {
+                var wait = TimeSpan.FromSeconds(Math.Min(120, 10 * attempt));
+                Log?.Invoke($"  GBIF respondeu {(int?)ex.StatusCode}; nova tentativa {attempt + 1}/{RateLimitAttempts} em {wait.TotalSeconds:0} s...");
+                await Task.Delay(wait, ct);
+            }
         }
     }
+
+    static bool IsRetryableStatus(HttpStatusCode? status) =>
+        status is HttpStatusCode.TooManyRequests || (int?)status >= 500;
 
     async Task<T?> GetJsonOnceAsync<T>(string url, CancellationToken ct)
     {
