@@ -87,6 +87,10 @@ jobs:
       - name: Gerar o pack da classe
         run: |
           mkdir -p out status work
+          # Nome do arquivo: Classe-Estado.faunapack (ex.: Aves-Santa-Catarina.faunapack); sem estado, usa o país.
+          area="${PACK_STATE:-$PACK_COUNTRY}"
+          area="${area// /-}"
+          file="out/${PACK_CLASS}-${area}.faunapack"
           set +e
           dotnet run --project FaunaPackCli/FaunaPackCli.csproj -c Release -- \
             --country "$PACK_COUNTRY" \
@@ -97,7 +101,7 @@ jobs:
             --pages "$PACK_PAGES" \
             --discovery-pages "$PACK_DISCOVERY" \
             --model model/bioclip_image.onnx \
-            --output "out/pack-${PACK_CLASS}.faunapack" \
+            --output "$file" \
             --work work
           code=$?
           set -e
