@@ -86,11 +86,12 @@ public sealed class GbifClient : IDisposable
         int maxPages,
         CancellationToken ct,
         Action<string>? log = null,
-        string scientificClass = "")
+        long classKey = 0)
     {
         maximumSpecies = Math.Clamp(maximumSpecies, 1, 500);
         minimumOccurrences = Math.Clamp(minimumOccurrences, 1, 1000);
-        maxPages = Math.Clamp(maxPages, 1, 30);
+        // Até 300 páginas de 300 ocorrências: o GBIF limita offset + limit a 100 mil.
+        maxPages = Math.Clamp(maxPages, 1, 300);
 
         // Não dependemos de facets aqui. A API do GBIF pode responder a uma
         // busca válida sem devolver a faceta speciesKey, então descobrimos
@@ -112,7 +113,7 @@ public sealed class GbifClient : IDisposable
                       $"?country={Uri.EscapeDataString(countryCode)}" +
                       (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
                       "&kingdom=Animalia" +
-                      (string.IsNullOrWhiteSpace(scientificClass) ? "" : $"&class={Uri.EscapeDataString(scientificClass)}") +
+                      (classKey > 0 ? $"&classKey={classKey}" : "") +
                       "&media_type=StillImage" +
                       "&occurrenceStatus=present" +
                       "&taxonRank=SPECIES" +
@@ -317,6 +318,40 @@ public sealed class GbifClient : IDisposable
 
     static bool IsIndigenous(string language) =>
         IndigenousLanguageCodes.Any(code => language.Equals(code, StringComparison.OrdinalIgnoreCase));
+
+    // Chaves de classe conhecidas, usadas só se a consulta à API falhar.
+    static readonly Dictionary<string, long> KnownClassKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Aves"] = 212,
+        ["Mammalia"] = 359,
+        ["Reptilia"] = 358,
+        ["Amphibia"] = 131,
+        ["Actinopterygii"] = 204
+    };
+
+    // Chave da classe no GBIF. Confirma o nome pela API antes de usar; sem resposta válida, usa a chave conhecida.
+    public async Task<long> ResolveClassKeyAsync(string className, CancellationToken ct = default)
+    {
+        var url = $"{ApiRoot}/species/match?rank=CLASS&kingdom=Animalia&strict=true&name={Uri.EscapeDataString(className)}";
+        try
+        {
+            var match = await GetJsonAsync<GbifSpeciesMatchResponse>(url, ct);
+            if (match is not null
+                && match.UsageKey > 0
+                && string.Equals(match.Rank, "CLASS", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(match.CanonicalName, className, StringComparison.OrdinalIgnoreCase))
+                return match.UsageKey;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            // Cai no fallback abaixo.
+        }
+
+        if (KnownClassKeys.TryGetValue(className, out var known))
+            return known;
+
+        throw new InvalidOperationException($"Classe '{className}' não encontrada no GBIF.");
+    }
 
     async Task<T?> GetJsonAsync<T>(string url, CancellationToken ct)
     {

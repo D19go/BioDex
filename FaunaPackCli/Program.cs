@@ -45,7 +45,8 @@ internal static class Program
         var outputPath = Required(values, "output");
         var imagesPerSpecies = Math.Clamp(GetInt(values, "images", 50), 1, 50);
         var searchPages = Math.Clamp(GetInt(values, "pages", 10), 1, 30);
-        var discoveryPages = Math.Clamp(GetInt(values, "discovery-pages", 30), 1, 30);
+        // Descoberta: até 300 páginas de 300 ocorrências (padrão 100 = 30 mil ocorrências).
+        var discoveryPages = Math.Clamp(GetInt(values, "discovery-pages", 100), 1, 300);
         var minOccurrences = Math.Max(1, GetInt(values, "min-occurrences", 1));
         var percent = GetOptionalInt(values, "percent");
         var maxSpecies = GetInt(values, "max-species", 300);
@@ -66,6 +67,10 @@ internal static class Program
         using var gbif = new GbifClient { Log = Log };
         using var encoder = new ImageEncoder(modelPath);
 
+        // Filtro pela chave da classe no GBIF: evita que as classes tragam as mesmas espécies.
+        var classKey = await gbif.ResolveClassKeyAsync(scientificClass);
+        Log($"Classe {scientificClass}: chave GBIF {classKey}.");
+
         // Lista de espécies: fixada na primeira execução e reaproveitada nas seguintes.
         CatalogState catalog;
         if (File.Exists(catalogPath))
@@ -76,7 +81,7 @@ internal static class Program
         }
         else
         {
-            catalog = await BuildCatalogAsync(gbif, country, state, scientificClass, percent, maxSpecies, discoveryPages, minOccurrences);
+            catalog = await BuildCatalogAsync(gbif, country, state, classKey, percent, maxSpecies, discoveryPages, minOccurrences);
             catalog.Country = country;
             catalog.State = state;
             catalog.ScientificClass = scientificClass;
@@ -145,7 +150,7 @@ internal static class Program
         GbifClient gbif,
         string country,
         string state,
-        string scientificClass,
+        long classKey,
         int? percent,
         int maxSpecies,
         int discoveryPages,
@@ -157,14 +162,14 @@ internal static class Program
                 throw new ArgumentException("--percent precisa estar entre 1 e 100.");
 
             var candidates = await gbif.DiscoverSpeciesAsync(
-                country, state, 500, minOccurrences, discoveryPages, CancellationToken.None, Log, scientificClass);
+                country, state, 500, minOccurrences, discoveryPages, CancellationToken.None, Log, classKey);
             var target = Math.Max(1, (int)Math.Ceiling(candidates.Count * share / 100.0));
             Log($"Descoberta: {candidates.Count} espécies; {share}% = {target}.");
             return new CatalogState { Percent = share, Target = target, Species = candidates.Take(target).ToList() };
         }
 
         var species = await gbif.DiscoverSpeciesAsync(
-            country, state, maxSpecies, minOccurrences, discoveryPages, CancellationToken.None, Log, scientificClass);
+            country, state, maxSpecies, minOccurrences, discoveryPages, CancellationToken.None, Log, classKey);
         return new CatalogState { Target = species.Count, Species = species };
     }
 

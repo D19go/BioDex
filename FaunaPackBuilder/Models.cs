@@ -205,3 +205,16 @@ public sealed class GbifFacetResponse
     [JsonPropertyName("facets")]
     public List<GbifFacet> Facets { get; set; } = new();
 }
+
+// Resposta de species/match: usado para descobrir a chave de uma classe pelo nome.
+public sealed class GbifSpeciesMatchResponse
+{
+    [JsonPropertyName("usageKey")]
+    public long UsageKey { get; set; }
+
+    [JsonPropertyName("rank")]
+    public string? Rank { get; set; }
+
+    [JsonPropertyName("canonicalName")]
+    public string? CanonicalName { get; set; }
+}

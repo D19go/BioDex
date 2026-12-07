@@ -28,6 +28,10 @@ on:
         description: "Páginas de busca de imagens no GBIF (até 300 ocorrências cada)"
         required: true
         default: "10"
+      discovery_pages:
+        description: "Páginas de descoberta de espécies no GBIF (até 300 ocorrências cada; 100 = 30 mil ocorrências)"
+        required: true
+        default: "100"
       resume_run:
         description: "Interno: execução anterior de onde continuar (deixe vazio)"
         required: false
@@ -58,6 +62,7 @@ jobs:
       PACK_PERCENT: ${{ inputs.percent }}
       PACK_IMAGES: ${{ inputs.images_per_species }}
       PACK_PAGES: ${{ inputs.search_pages }}
+      PACK_DISCOVERY: ${{ inputs.discovery_pages }}
       RESUME_RUN: ${{ inputs.resume_run }}
     steps:
       - uses: actions/checkout@v4
@@ -90,6 +95,7 @@ jobs:
             --percent "$PACK_PERCENT" \
             --images "$PACK_IMAGES" \
             --pages "$PACK_PAGES" \
+            --discovery-pages "$PACK_DISCOVERY" \
             --model model/bioclip_image.onnx \
             --output "out/pack-${PACK_CLASS}.faunapack" \
             --work work
@@ -140,6 +146,7 @@ jobs:
       PACK_PERCENT: ${{ inputs.percent }}
       PACK_IMAGES: ${{ inputs.images_per_species }}
       PACK_PAGES: ${{ inputs.search_pages }}
+      PACK_DISCOVERY: ${{ inputs.discovery_pages }}
       CHAIN_INDEX: ${{ inputs.chain_index }}
     steps:
       - uses: actions/download-artifact@v4
@@ -198,6 +205,7 @@ jobs:
             -f percent="$PACK_PERCENT" \
             -f images_per_species="$PACK_IMAGES" \
             -f search_pages="$PACK_PAGES" \
+            -f discovery_pages="$PACK_DISCOVERY" \
             -f resume_run="$GITHUB_RUN_ID" \
             -f chain_index="$next"
           echo "Continuação $next disparada a partir da execução $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
