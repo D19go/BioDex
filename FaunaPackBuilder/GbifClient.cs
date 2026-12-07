@@ -14,7 +14,7 @@ public sealed class GbifClient : IDisposable
     // Limites por requisição. Sem eles, uma resposta travada do GBIF prendia a criação por minutos, sem log.
     static readonly TimeSpan JsonTimeout = TimeSpan.FromSeconds(90);
     static readonly TimeSpan ImageTimeout = TimeSpan.FromSeconds(45);
-    const int JsonAttempts = 3;
+    const int JsonAttempts = 6;
     // O GBIF limita as requisições (429) e às vezes falha (5xx): espera e tenta de novo, sem tratar como página vazia.
     const int RateLimitAttempts = 8;
 
@@ -53,7 +53,7 @@ public sealed class GbifClient : IDisposable
                       $"&country={Uri.EscapeDataString(countryCode)}" +
                       (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
                       "&kingdom=Animalia" +
-                      "&media_type=StillImage" +
+                      "&mediaType=StillImage" +
                       // Observações de pessoas e de câmeras: fica de fora o material de coleção (crânios, peles, espécimes).
                       "&basisOfRecord=HUMAN_OBSERVATION" +
                       "&basisOfRecord=MACHINE_OBSERVATION" +
@@ -116,12 +116,14 @@ public sealed class GbifClient : IDisposable
                       (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
                       "&kingdom=Animalia" +
                       (classKey > 0 ? $"&classKey={classKey}" : "") +
-                      "&media_type=StillImage" +
+                      "&mediaType=StillImage" +
                       "&occurrenceStatus=present" +
                       "&taxonRank=SPECIES" +
                       $"&limit={pageSize}&offset={offset}";
 
             var search = await GetJsonAsync<GbifSearchResponse>(url, ct);
+            if (page == 0)
+                log?.Invoke($"  GBIF: {search?.Count ?? 0} ocorrências no total para esta consulta (classe {classKey}, estado '{stateProvince}').");
             if (search is null || search.Results.Count == 0)
                 break;
 
@@ -149,7 +151,7 @@ public sealed class GbifClient : IDisposable
 
         if (selected.Count == 0)
             throw new InvalidOperationException(
-                "O GBIF retornou ocorrências, mas nenhuma delas possui speciesKey suficiente para montar o catálogo automático.");
+                $"Nenhuma espécie encontrada no GBIF para a classe {classKey} em '{stateProvince}' com os filtros atuais (país {countryCode}, imagens, ocorrências presentes).");
 
         log?.Invoke($"GBIF encontrou {selected.Count} espécies candidatas na área consultada.");
 
@@ -365,8 +367,9 @@ public sealed class GbifClient : IDisposable
             }
             catch (TimeoutException) when (attempt < JsonAttempts)
             {
-                Log?.Invoke($"  GBIF sem resposta (tentativa {attempt}/{JsonAttempts}); tentando de novo...");
-                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                var pause = TimeSpan.FromSeconds(Math.Min(60, 5 * attempt));
+                Log?.Invoke($"  GBIF sem resposta (tentativa {attempt}/{JsonAttempts}); nova tentativa em {pause.TotalSeconds:0} s...");
+                await Task.Delay(pause, ct);
             }
             catch (HttpRequestException ex) when (IsRetryableStatus(ex.StatusCode) && attempt < RateLimitAttempts)
             {
