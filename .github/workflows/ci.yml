@@ -161,10 +161,13 @@ jobs:
               echo "apksigner não encontrado; assinatura de $APK não verificada"
             fi
           done
-          gh release delete ultima-versao --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
-          gh release create ultima-versao apk/*.apk \
+          # Main publica "ultima-versao" (APK principal). Branches testes* publicam "testes-ultima" (clones),
+          # para não apagar o APK principal.
+          if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=ultima-versao; else TAG=testes-ultima; fi
+          gh release delete "$TAG" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
+          gh release create "$TAG" apk/*.apk \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --prerelease \
-            --title "BioDex (build automático)" \
+            --title "BioDex (build automático: $GITHUB_REF_NAME)" \
             --notes "APK gerado automaticamente a partir do commit $GITHUB_SHA (branch $GITHUB_REF_NAME). Só é publicado depois que os testes e as compilações passam. É um build de teste: instale e use por sua conta e risco. Os arquivos BioDex-clone1, 2 e 3 são cópias de teste com pacotes separados (com.dsc.faunalens1, 2 e 3) e podem ser instaladas junto com as demais."
