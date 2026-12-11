@@ -89,7 +89,7 @@ internal static class Program
             }
             catch (NoSpeciesFoundException ex)
             {
-                Log(ex.Message);
+                Log($"Sem registros: {ex.Message}");
                 return ExitEmpty;
             }
             catalog.Country = country;

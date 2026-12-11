@@ -208,8 +208,9 @@ jobs:
           shopt -s nullglob
           files=(packs/*.faunapack)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "Nenhum pack gerado: nenhuma classe tem espécies nesta área." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
+            # Nenhuma classe tem registros nesta área: não é erro. Termina com a mensagem no resumo.
+            echo "Nenhum pack gerado: as classes pedidas não têm registros nesta área (veja o resultado por classe acima)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           notes="Packs gerados com dados do GBIF. Imagens CC0 ou CC BY; os créditos de cada imagem estão no manifest.json de cada pack."
           if [ -n "$EMPTY" ]; then notes="$notes Sem dados no GBIF para esta área: $EMPTY."; fi
