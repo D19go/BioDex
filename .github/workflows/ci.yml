@@ -59,7 +59,7 @@ jobs:
       - name: Baixar o ONNX Runtime oficial para Android (AAR)
         run: |
           mkdir -p FaunaLens.OnnxAndroid/libs
-          curl -fsSL -o FaunaLens.OnnxAndroid/libs/onnxruntime-android-1.22.0.aar \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 -o FaunaLens.OnnxAndroid/libs/onnxruntime-android-1.22.0.aar \
             https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar
       - name: Baixar o BioCLIP para embutir no APK
         # O modelo (cerca de 170 MB) não é versionado no git. Vai para a pasta Assets, que o build embute no APK.
