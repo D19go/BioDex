@@ -18,6 +18,8 @@ internal static class Program
     const int ExitError = 1;
     const int ExitIncomplete = 3;
     const int ExitStalled = 4;
+    // A área/classe não tem espécies no GBIF: não é erro, e não impede os outros packs.
+    const int ExitEmpty = 5;
 
     // Tempo máximo de cada execução, abaixo do limite de 6 h do GitHub Actions.
     static readonly TimeSpan RunBudget = TimeSpan.FromHours(5.25);
@@ -81,7 +83,15 @@ internal static class Program
         }
         else
         {
-            catalog = await BuildCatalogAsync(gbif, country, state, classKey, percent, maxSpecies, discoveryPages, minOccurrences);
+            try
+            {
+                catalog = await BuildCatalogAsync(gbif, country, state, classKey, percent, maxSpecies, discoveryPages, minOccurrences);
+            }
+            catch (NoSpeciesFoundException ex)
+            {
+                Log(ex.Message);
+                return ExitEmpty;
+            }
             catalog.Country = country;
             catalog.State = state;
             catalog.ScientificClass = scientificClass;

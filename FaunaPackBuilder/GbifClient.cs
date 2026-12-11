@@ -121,9 +121,31 @@ public sealed class GbifClient : IDisposable
                       "&taxonRank=SPECIES" +
                       $"&limit={pageSize}&offset={offset}";
 
-            var search = await GetJsonAsync<GbifSearchResponse>(url, ct);
+            GbifSearchResponse? search;
+            try
+            {
+                search = await GetJsonAsync<GbifSearchResponse>(url, ct);
+            }
+            catch (TimeoutException) when (counts.Count > 0)
+            {
+                // Páginas profundas do GBIF podem travar. Com espécies já encontradas, seguimos com elas em vez de perder a classe.
+                log?.Invoke($"  GBIF não respondeu na página {lastPage}; a descoberta segue com as {counts.Count} espécies já encontradas.");
+                break;
+            }
+
             if (page == 0)
+            {
                 log?.Invoke($"  GBIF: {search?.Count ?? 0} ocorrências no total para esta consulta (classe {classKey}, estado '{stateProvince}').");
+                if ((search?.Count ?? 0) == 0)
+                {
+                    // Nada para este estado: lista os nomes de estado que o GBIF tem no país, para revelar grafias diferentes.
+                    var names = await GetStateProvincesAsync(countryCode, ct);
+                    var known = names.Count == 0 ? "nenhum" : string.Join("; ", names.Take(15));
+                    throw new NoSpeciesFoundException(
+                        $"Nenhuma ocorrência no GBIF para a classe {classKey} em '{stateProvince}' (país {countryCode}). " +
+                        $"Estados com registros no país: {known}.");
+                }
+            }
             if (search is null || search.Results.Count == 0)
                 break;
 
@@ -150,8 +172,8 @@ public sealed class GbifClient : IDisposable
             .ToList();
 
         if (selected.Count == 0)
-            throw new InvalidOperationException(
-                $"Nenhuma espécie encontrada no GBIF para a classe {classKey} em '{stateProvince}' com os filtros atuais (país {countryCode}, imagens, ocorrências presentes).");
+            throw new NoSpeciesFoundException(
+                $"Nenhuma espécie com pelo menos {minimumOccurrences} ocorrência(s) com imagem no GBIF para a classe {classKey} em '{stateProvince}' (país {countryCode}).");
 
         log?.Invoke($"GBIF encontrou {selected.Count} espécies candidatas na área consultada.");
 
@@ -405,4 +427,10 @@ public sealed class GbifClient : IDisposable
     public Action<string>? Log { get; set; }
 
     public void Dispose() => client.Dispose();
+}
+
+// Área sem espécies no GBIF para a classe pedida. Não é falha de rede: a execução termina com status "vazio".
+public sealed class NoSpeciesFoundException : InvalidOperationException
+{
+    public NoSpeciesFoundException(string message) : base(message) { }
 }

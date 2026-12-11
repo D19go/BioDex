@@ -40,6 +40,11 @@ on:
         description: "Interno: quantas continuações já foram feitas (deixe 0)"
         required: false
         default: "0"
+      publicar:
+        description: "Criar o release com os packs no fim (use não para testes)"
+        type: choice
+        options: [sim, nao]
+        default: "sim"
 
 permissions:
   contents: write
@@ -109,6 +114,7 @@ jobs:
             0) echo complete ;;
             3) echo incomplete ;;
             4) echo stalled ;;
+            5) echo empty ;;
             *) echo error ;;
           esac > "status/${PACK_CLASS}.txt"
           cat "status/${PACK_CLASS}.txt"
@@ -152,6 +158,7 @@ jobs:
       PACK_PAGES: ${{ inputs.search_pages }}
       PACK_DISCOVERY: ${{ inputs.discovery_pages }}
       CHAIN_INDEX: ${{ inputs.chain_index }}
+      PUBLICAR: ${{ inputs.publicar }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -175,13 +182,16 @@ jobs:
           fi
           incomplete=0
           other=0
+          empty_list=""
           {
             echo "## Resultado por classe"
             for f in "${files[@]}"; do
               s=$(cat "$f")
-              echo "- $(basename "$f" .txt): $s"
+              c=$(basename "$f" .txt)
+              echo "- $c: $s"
               case "$s" in
                 complete) ;;
+                empty) empty_list="$empty_list $c" ;;
                 incomplete) incomplete=$((incomplete + 1)) ;;
                 *) other=$((other + 1)) ;;
               esac
@@ -189,16 +199,27 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "incomplete=$incomplete" >> "$GITHUB_OUTPUT"
           echo "other=$other" >> "$GITHUB_OUTPUT"
-      - name: Publicar os packs (tudo completo)
-        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0'
+          echo "empty=${empty_list# }" >> "$GITHUB_OUTPUT"
+      - name: Publicar os packs (classes completas)
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR == 'sim'
+        env:
+          EMPTY: ${{ steps.decidir.outputs.empty }}
         run: |
           shopt -s nullglob
           files=(packs/*.faunapack)
-          if [ ${#files[@]} -eq 0 ]; then echo "Nenhum pack encontrado."; exit 1; fi
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "Nenhum pack gerado: nenhuma classe tem espécies nesta área." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          notes="Packs gerados com dados do GBIF. Imagens CC0 ou CC BY; os créditos de cada imagem estão no manifest.json de cada pack."
+          if [ -n "$EMPTY" ]; then notes="$notes Sem dados no GBIF para esta área: $EMPTY."; fi
           gh release create "packs-${GITHUB_RUN_ID}" "${files[@]}" \
             -R "$GITHUB_REPOSITORY" \
             --title "FaunaPacks ${PACK_STATE:-$PACK_COUNTRY} (${PACK_PERCENT}%)" \
-            --notes "Packs gerados com dados do GBIF. Imagens CC0 ou CC BY; os créditos de cada imagem estão no manifest.json de cada pack."
+            --notes "$notes"
+      - name: Pular a publicação (execução de teste)
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR != 'sim'
+        run: echo "Publicação desligada (publicar = nao). Os packs ficam nos artifacts pack-*." >> "$GITHUB_STEP_SUMMARY"
       - name: Continuar em uma nova execução
         if: steps.decidir.outputs.incomplete != '0' && steps.decidir.outputs.other == '0' && fromJSON(inputs.chain_index) < 6
         run: |
@@ -210,6 +231,7 @@ jobs:
             -f images_per_species="$PACK_IMAGES" \
             -f search_pages="$PACK_PAGES" \
             -f discovery_pages="$PACK_DISCOVERY" \
+            -f publicar="$PUBLICAR" \
             -f resume_run="$GITHUB_RUN_ID" \
             -f chain_index="$next"
           echo "Continuação $next disparada a partir da execução $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
