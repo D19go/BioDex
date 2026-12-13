@@ -56,11 +56,35 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet workload install android
+      - name: Cache do ONNX Runtime (AAR)
+        # O Maven Central limita as requisições dos runners do GitHub (erro 429) e já derrubou o build da main.
+        # Com o arquivo em cache, quase nenhuma execução precisa baixá-lo de novo.
+        id: cache-aar
+        uses: actions/cache@v4
+        with:
+          path: FaunaLens.OnnxAndroid/libs/onnxruntime-android-1.22.0.aar
+          key: onnxruntime-android-aar-1.22.0
       - name: Baixar o ONNX Runtime oficial para Android (AAR)
+        if: steps.cache-aar.outputs.cache-hit != 'true'
         run: |
           mkdir -p FaunaLens.OnnxAndroid/libs
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 -o FaunaLens.OnnxAndroid/libs/onnxruntime-android-1.22.0.aar \
-            https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar
+          OUT=FaunaLens.OnnxAndroid/libs/onnxruntime-android-1.22.0.aar
+          FILE=com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar
+          # Três espelhos do mesmo repositório, em até 4 rodadas com espera crescente. Só vale arquivo que abre como zip.
+          for ROUND in 1 2 3 4; do
+            for BASE in https://repo1.maven.org/maven2 https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl -fsSL --retry 2 --retry-all-errors --retry-delay 10 -o "$OUT" "$BASE/$FILE" && unzip -tq "$OUT" > /dev/null; then
+                echo "AAR baixado de $BASE"
+                ls -lh "$OUT"
+                exit 0
+              fi
+              echo "Falha em $BASE (rodada $ROUND)"
+              rm -f "$OUT"
+            done
+            sleep $((ROUND * 30))
+          done
+          echo "::error::Não foi possível baixar o ONNX Runtime de nenhum espelho."
+          exit 1
       - name: Baixar o BioCLIP para embutir no APK
         # O modelo (cerca de 170 MB) não é versionado no git. Vai para a pasta Assets, que o build embute no APK.
         run: |
