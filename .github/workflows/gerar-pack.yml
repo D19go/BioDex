@@ -21,9 +21,9 @@ on:
         required: true
         default: "10"
       images_per_species:
-        description: "Imagens por espécie (1 a 50)"
+        description: "Imagens por espécie (1 a 5; o limite do app é 5)"
         required: true
-        default: "50"
+        default: "5"
       search_pages:
         description: "Páginas de busca de imagens no GBIF (até 300 ocorrências cada)"
         required: true

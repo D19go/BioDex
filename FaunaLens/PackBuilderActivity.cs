@@ -29,7 +29,7 @@ public sealed class PackBuilderActivity : Activity
     EditText? countryInput;
 
     static readonly int[] SpeciesOptions = { 10, 25, 50, 100 };
-    static readonly int[] ImageOptions = { 2, 3, 5, 10, 20, 30, 40, 50 };
+    static readonly int[] ImageOptions = { 1, 2, 3, 5 };
     static readonly int[] PageOptions = { 2, 5, 10, 20 };
 
     EditText? nameInput;
@@ -179,7 +179,7 @@ public sealed class PackBuilderActivity : Activity
         if (!IsBrazil(initialCountry) && settings is not null)
             _ = LoadRegionsAsync(initialCountry, settings.StateProvince);
         speciesSpinner = AddSpinner(content, "Espécies (até)", Labels(SpeciesOptions), IndexOf(SpeciesOptions, settings?.MaxSpecies ?? 50, 2));
-        imagesSpinner = AddSpinner(content, "Imagens por espécie (até 50)", Labels(ImageOptions), IndexOf(ImageOptions, target?.ReferencesPerSpecies ?? 2, 0));
+        imagesSpinner = AddSpinner(content, $"Imagens por espécie (até {PackGrowthPolicy.MaxImagesPerSpecies})", Labels(ImageOptions), IndexOf(ImageOptions, target?.ReferencesPerSpecies ?? 2, 0));
         pagesSpinner = AddSpinner(content, "Páginas de busca no GBIF (300 registros cada)", Labels(PageOptions), IndexOf(PageOptions, settings?.SearchPages ?? 10, 2));
 
         estimateText = new TextView(this) { TextSize = 14 };

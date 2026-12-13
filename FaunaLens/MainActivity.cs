@@ -56,6 +56,16 @@ public sealed class MainActivity : Activity
     const string PendingPathKey = "pending_camera_path";
     int processedPhotoCount;
     readonly List<Bitmap> matchBitmaps = new();
+    // Versão dos packs já carregados na memória. Se não mudou, voltar para esta tela não recarrega nada.
+    string? loadedPacksSignature;
+    bool storageMigrated;
+    // Cada identificação mostra suas imagens de referência; resultado de uma identificação antiga é descartado.
+    int matchImagesRequest;
+    // Feed: as imagens das publicações carregam em segundo plano e são liberadas quando o feed é refeito.
+    readonly List<Bitmap> feedBitmaps = new();
+    readonly List<(ImageView View, string Path, int MaxSide)> feedJobs = new();
+    string? feedSignature;
+    int feedGeneration;
 
     readonly SpeciesCatalog catalog = new();
     readonly FaunaPackManager packManager = new();
@@ -90,7 +100,7 @@ public sealed class MainActivity : Activity
         new AlertDialog.Builder(this)
             .SetTitle("Bem-vindo ao Biodex")
             .SetMessage("A identificação funciona offline: a IA já vem dentro do app.\n\n"
-                + "Para escolher o FaunaPack da sua região (50 espécies, 50 fotos por espécie), o Biodex pode usar sua "
+                + "Para escolher o FaunaPack da sua região (50 espécies, 5 fotos por espécie), o Biodex pode usar sua "
                 + "localização aproximada, só para descobrir o estado. Ela não é guardada nem enviada.\n\n"
                 + "Você também pode criar o pack depois, em Gerenciar FaunaPacks.")
             .SetPositiveButton("Usar minha localização", (_, _) =>
@@ -148,6 +158,9 @@ public sealed class MainActivity : Activity
     {
         // Criação de pack que o Android encerrou: retoma do checkpoint salvo.
         await Task.Run(() => PackBuildLauncher.ResumeIfInterrupted(this));
+
+        status!.Text = "Verificando os FaunaPacks instalados...";
+        await EnforcePackImageLimitAsync();
 
         status!.Text = "Carregando catálogo de espécies...";
         await LoadCatalogOrInstalledPackAsync();
@@ -572,11 +585,70 @@ public sealed class MainActivity : Activity
         if (feedLayout is null)
             return;
 
+        // Esta rotina roda a cada volta à tela. Sem publicações novas, o feed que já está na tela continua valendo:
+        // refazê-lo decodificava todas as fotos de novo na thread de interface.
+        var signature = PostStore.Signature(this);
+        if (feedLayout.ChildCount > 0 && signature == feedSignature)
+            return;
+
+        feedSignature = signature;
         feedLayout.RemoveAllViews();
+        ReleaseFeedBitmaps();
+        feedJobs.Clear();
+
         foreach (var post in PostStore.Load(this))
             feedLayout.AddView(BuildUserPostCard(post), new LinearLayout.LayoutParams(-1, -2) { BottomMargin = Dp(16) });
 
         AddSamplePosts(feedLayout);
+        _ = LoadFeedImagesAsync(++feedGeneration, feedJobs.ToList());
+        feedJobs.Clear();
+    }
+
+    void ReleaseFeedBitmaps()
+    {
+        foreach (var bitmap in feedBitmaps)
+        {
+            bitmap.Recycle();
+            bitmap.Dispose();
+        }
+
+        feedBitmaps.Clear();
+    }
+
+    // Decodifica as fotos do feed uma por vez, fora da thread de interface, no tamanho que a célula ocupa.
+    async Task LoadFeedImagesAsync(int generation, List<(ImageView View, string Path, int MaxSide)> jobs)
+    {
+        foreach (var job in jobs)
+        {
+            if (generation != feedGeneration)
+                return;
+
+            var bitmap = await Task.Run(() =>
+            {
+                try
+                {
+                    return ImageLoader.Load(job.Path, job.MaxSide);
+                }
+                catch
+                {
+                    return null;
+                }
+            });
+
+            if (bitmap is null)
+                continue;
+
+            // O feed foi refeito (ou a tela fechou) enquanto a foto carregava.
+            if (generation != feedGeneration)
+            {
+                bitmap.Recycle();
+                bitmap.Dispose();
+                return;
+            }
+
+            feedBitmaps.Add(bitmap);
+            job.View.SetImageBitmap(bitmap);
+        }
     }
 
     View BuildUserPostCard(SavedPost post)
@@ -637,73 +709,75 @@ public sealed class MainActivity : Activity
 
         if (paths.Count == 1)
         {
-            var single = LoadMedia(paths[0]);
-            var height = single is null || single.Width == 0
+            // Só o cabeçalho da imagem é lido aqui, para reservar a altura; os pixels carregam depois.
+            var size = ReadImageSize(paths[0]);
+            var height = size.Width == 0
                 ? width
-                : Math.Min((int)(width * (double)single.Height / single.Width), width * 5 / 4);
+                : Math.Min((int)(width * (double)size.Height / size.Width), width * 5 / 4);
             height = Math.Max(height, Dp(120));
             var wrapper = new LinearLayout(this) { Orientation = Orientation.Vertical };
-            wrapper.AddView(MediaCell(single, width, height, paths, 0), new LinearLayout.LayoutParams(width, height));
+            wrapper.AddView(MediaCell(paths[0], width, width, height, paths, 0), new LinearLayout.LayoutParams(width, height));
             return wrapper;
         }
 
         var overflow = paths.Count > 4 ? paths.Count - 4 : 0;
-        var shown = paths.Take(4).Select(LoadMedia).ToList();
+        var shown = paths.Take(4).ToList();
 
         if (paths.Count == 2)
         {
             var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-            row.AddView(MediaCell(shown[0], half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap });
-            row.AddView(MediaCell(shown[1], half, half, paths, 0), new LinearLayout.LayoutParams(half, half));
+            row.AddView(MediaCell(shown[0], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap });
+            row.AddView(MediaCell(shown[1], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half));
             return row;
         }
 
         if (paths.Count == 3)
         {
             var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-            row.AddView(MediaCell(shown[0], half, half * 2 + gap, paths, 0), new LinearLayout.LayoutParams(half, half * 2 + gap) { RightMargin = gap });
+            row.AddView(MediaCell(shown[0], half, half, half * 2 + gap, paths, 0), new LinearLayout.LayoutParams(half, half * 2 + gap) { RightMargin = gap });
             var column = new LinearLayout(this) { Orientation = Orientation.Vertical };
-            column.AddView(MediaCell(shown[1], half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { BottomMargin = gap });
-            column.AddView(MediaCell(shown[2], half, half, paths, 0), new LinearLayout.LayoutParams(half, half));
+            column.AddView(MediaCell(shown[1], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { BottomMargin = gap });
+            column.AddView(MediaCell(shown[2], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half));
             row.AddView(column, new LinearLayout.LayoutParams(half, half * 2 + gap));
             return row;
         }
 
         var grid = new LinearLayout(this) { Orientation = Orientation.Vertical };
         var top = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        top.AddView(MediaCell(shown[0], half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap, BottomMargin = gap });
-        top.AddView(MediaCell(shown[1], half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { BottomMargin = gap });
+        top.AddView(MediaCell(shown[0], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap, BottomMargin = gap });
+        top.AddView(MediaCell(shown[1], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { BottomMargin = gap });
         grid.AddView(top);
         var bottom = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        bottom.AddView(MediaCell(shown[2], half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap });
-        bottom.AddView(MediaCell(shown[3], half, half, paths, overflow), new LinearLayout.LayoutParams(half, half));
+        bottom.AddView(MediaCell(shown[2], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap });
+        bottom.AddView(MediaCell(shown[3], half, half, half, paths, overflow), new LinearLayout.LayoutParams(half, half));
         grid.AddView(bottom);
         return grid;
     }
 
-    Bitmap? LoadMedia(string path)
+    static (int Width, int Height) ReadImageSize(string path)
     {
         try
         {
-            return ImageLoader.Load(path, 1080);
+            return ImageLoader.ReadSize(path);
         }
         catch
         {
-            return null;
+            return (0, 0);
         }
     }
 
     // Uma célula da grade: a foto recortada para preencher a área; toque abre a publicação.
     // overflow > 0 mostra "+N" sobre a foto (fotos que não cabem na grade).
-    View MediaCell(Bitmap? bitmap, int width, int height, IReadOnlyList<string> all, int overflow)
+    View MediaCell(string? imagePath, int maxSide, int width, int height, IReadOnlyList<string> all, int overflow)
     {
         var frame = new FrameLayout(this);
         frame.SetBackgroundColor(Color.Rgb(30, 30, 30));
 
         var image = new ImageView(this);
         image.SetScaleType(ImageView.ScaleType.CenterCrop);
-        if (bitmap is not null)
-            image.SetImageBitmap(bitmap);
+        // A imagem é carregada em segundo plano (LoadFeedImagesAsync) no tamanho da célula.
+        if (imagePath is not null)
+            feedJobs.Add((image, imagePath, maxSide));
         frame.AddView(image, new FrameLayout.LayoutParams(-1, -1));
 
         if (overflow > 0)
@@ -842,19 +916,55 @@ public sealed class MainActivity : Activity
     {
         try
         {
-            // Modelo e packs de versões antigas passam para o armazenamento privado do app.
-            await Task.Run(ModelStorage.MigrateToPrivateStorage);
+            // Modelo e packs de versões antigas passam para o armazenamento privado do app (uma vez por abertura).
+            if (!storageMigrated)
+            {
+                await Task.Run(ModelStorage.MigrateToPrivateStorage);
+                storageMigrated = true;
+            }
 
-            // Sem FaunaPack marcado, o app começa vazio: não há demonstração embutida no APK.
-            var packs = await packManager.LoadEnabledAsync();
+            // Esta rotina roda a cada vez que a tela volta ao primeiro plano. Se os packs marcados não mudaram,
+            // o catálogo que já está na memória continua valendo: reler todos os embeddings só gastava tempo e RAM.
+            var signature = await Task.Run(() => packManager.GetLoadSignatureAsync());
+            if (signature == loadedPacksSignature)
+                return;
+
+            // Leitura dos packs fora da thread de interface. Sem FaunaPack marcado, o app começa vazio.
+            var packs = await Task.Run(() => packManager.LoadEnabledAsync());
             installedPacks = packs;
             catalog.LoadPacks(packs);
+            loadedPacksSignature = signature;
         }
         catch
         {
             installedPacks = Array.Empty<FaunaPackData>();
             catalog.Clear();
+            loadedPacksSignature = null;
         }
+    }
+
+    // Packs instalados antes do limite de imagens por espécie são reduzidos uma única vez, em segundo plano.
+    async Task EnforcePackImageLimitAsync()
+    {
+        try
+        {
+            var result = await packManager.EnforceImageLimitAsync();
+            if (result.RemovedImages > 0)
+            {
+                var megabytes = result.FreedBytes / (1024.0 * 1024.0);
+                ShowResultText($"Packs reduzidos para {PackGrowthPolicy.MaxImagesPerSpecies} imagens por animal: {result.RemovedImages} imagens removidas, {megabytes:0} MB liberados.");
+            }
+        }
+        catch
+        {
+            // Não impede o app de abrir; a redução é tentada de novo na próxima abertura.
+        }
+    }
+
+    void ShowResultText(string text)
+    {
+        if (result is not null)
+            result.Text = text;
     }
 
     void UpdateEngineStatus()
@@ -1005,7 +1115,9 @@ public sealed class MainActivity : Activity
     async Task ReloadPackAsync()
     {
         await LoadCatalogOrInstalledPackAsync();
-        if (File.Exists(FileSystem.ModelPath))
+        // O BioCLIP (cerca de 170 MB) só é carregado de novo se ainda não estiver pronto: recarregar um pack
+        // não muda o modelo, e criar outra sessão do ONNX duplicava a memória por alguns segundos.
+        if (File.Exists(FileSystem.ModelPath) && engine?.IsReady != true)
             await InitializeEngineAsync();
         UpdateEngineStatus();
     }
@@ -1161,13 +1273,13 @@ public sealed class MainActivity : Activity
         engine = null;
 
         RequestNotificationPermissionIfNeeded();
-        // Região automática: 50 espécies, 50 fotos por espécie.
+        // Região automática: 50 espécies, 5 fotos por espécie.
         PackBuildLauncher.Start(this, new PackBuildOptions
         {
             PackName = $"Animais - {region}",
             StateProvince = region,
             MaxSpecies = 50,
-            ImagesPerSpecies = 50
+            ImagesPerSpecies = PackGrowthPolicy.MaxImagesPerSpecies
         }.Normalized());
         result!.Text = $"Mudança de região detectada: criando um FaunaPack de {region} em segundo plano. Acompanhe pela notificação.";
     }
@@ -1350,33 +1462,53 @@ public sealed class MainActivity : Activity
 
     // Mostra as imagens de referência do animal mais provável, só quando a identificação é confiante.
     // Outras possibilidades ficam logo abaixo das fotos. Toque numa foto para abri-la em tamanho maior.
-    void ShowMatchImages(IReadOnlyList<SpeciesMatch> matches)
+    async Task ShowMatchImagesAsync(IReadOnlyList<SpeciesMatch> matches)
     {
-        matchImages!.RemoveAllViews();
+        // As imagens da identificação anterior saem da memória antes de carregar as novas. Antes elas se acumulavam
+        // até a 6ª foto, e cada identificação confiante somava dezenas de bitmaps.
+        ReleaseEarlierMatchBitmaps();
         alternatives!.Text = ResultFormatter.FormatAlternatives(matches);
+        var request = ++matchImagesRequest;
         if (matches.Count == 0 || matches[0].Score < ResultFormatter.MinConfidentScore)
             return;
 
-        // Todas as referências já baixadas, em rolagem lateral.
-        foreach (var path in matches[0].Species.ImagePaths.Where(File.Exists))
+        // Referências do pack, em rolagem lateral. Cada imagem é decodificada fora da thread de interface,
+        // uma por vez, para não travar a tela nem somar picos de memória.
+        var paths = matches[0].Species.ImagePaths.Where(File.Exists).ToList();
+        foreach (var path in paths)
         {
-            try
+            var bitmap = await Task.Run(() =>
             {
-                var view = new ImageView(this);
-                view.SetBackgroundColor(Color.Rgb(238, 238, 238));
-                view.SetScaleType(ImageView.ScaleType.CenterCrop);
-                var bitmap = ImageLoader.Load(path, 320);
-                matchBitmaps.Add(bitmap);
-                view.SetImageBitmap(bitmap);
-                view.Click += (_, _) => StartActivity(ImageViewerActivity.CreateIntent(this, path));
+                try
+                {
+                    return ImageLoader.Load(path, 320);
+                }
+                catch
+                {
+                    // Uma imagem que não abre não impede as outras nem o resultado.
+                    return null;
+                }
+            });
 
-                var layout = new LinearLayout.LayoutParams(Dp(150), Dp(160)) { RightMargin = Dp(8) };
-                matchImages.AddView(view, layout);
-            }
-            catch
+            if (bitmap is null)
+                continue;
+
+            // Veio uma identificação mais nova enquanto esta carregava: descarta esta imagem.
+            if (request != matchImagesRequest)
             {
-                // Uma imagem que não abre não impede as outras nem o resultado.
+                bitmap.Recycle();
+                bitmap.Dispose();
+                return;
             }
+
+            matchBitmaps.Add(bitmap);
+            var view = new ImageView(this);
+            view.SetBackgroundColor(Color.Rgb(238, 238, 238));
+            view.SetScaleType(ImageView.ScaleType.CenterCrop);
+            view.SetImageBitmap(bitmap);
+            var imagePath = path;
+            view.Click += (_, _) => StartActivity(ImageViewerActivity.CreateIntent(this, imagePath));
+            matchImages!.AddView(view, new LinearLayout.LayoutParams(Dp(150), Dp(160)) { RightMargin = Dp(8) });
         }
     }
 
@@ -1476,7 +1608,7 @@ public sealed class MainActivity : Activity
             var embedding = await Task.Run(() => engine.EncodeImage(imagePath));
             var matches = catalog.Search(embedding, 5);
             result!.Text = ResultFormatter.Format(matches, includeAlternatives: false) + ScoreNote(matches);
-            ShowMatchImages(matches);
+            _ = ShowMatchImagesAsync(matches);
             identifiedPhotoPath = imagePath;
             postFromIdentifyButton.Visibility = ViewStates.Visible;
             status!.Text = "Resultado offline concluído.";
@@ -1519,6 +1651,11 @@ public sealed class MainActivity : Activity
     protected override void OnDestroy()
     {
         pollingDownload = false;
+        // Invalida carregamentos em andamento e libera os bitmaps do feed e da identificação.
+        feedGeneration++;
+        matchImagesRequest++;
+        ReleaseFeedBitmaps();
+        ReleaseEarlierMatchBitmaps();
         engine?.Dispose();
         engine = null;
         previewBitmap?.Dispose();

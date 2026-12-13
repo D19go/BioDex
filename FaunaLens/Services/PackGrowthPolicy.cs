@@ -3,8 +3,9 @@ namespace FaunaLens.Services;
 // Regras de ampliação de um pack. Sem dependências do Android, para que os testes consigam compilar este arquivo.
 public static class PackGrowthPolicy
 {
-    // Limite de imagens por espécie em um pack.
-    public const int MaxImagesPerSpecies = 50;
+    // Limite de imagens por espécie em um pack. Cinco bastam para identificar e mantêm o pack pequeno
+    // (com 50 por espécie, os packs passavam de 1 GB no aparelho). Packs com mais imagens são reduzidos na importação.
+    public const int MaxImagesPerSpecies = 5;
 
     // A cada N espécies novas, uma espécie que já está no pack recebe imagens novas.
     public const int NewAnimalsPerRepeat = 5;

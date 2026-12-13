@@ -58,9 +58,12 @@ public sealed class PackGrowthPolicyTests
 
     [Theory]
     [InlineData(0, 2, 2)]
-    [InlineData(49, 2, 1)]
+    [InlineData(3, 2, 2)]
+    [InlineData(4, 2, 1)]
+    [InlineData(5, 2, 0)]
     [InlineData(50, 2, 0)]
-    [InlineData(10, 99, 40)]
+    [InlineData(0, 99, 5)]
+    [InlineData(2, 99, 3)]
     public void NewImagesNeverPassTheLimit(int existing, int requested, int expected)
     {
         Assert.Equal(expected, PackGrowthPolicy.NewImagesAllowed(existing, requested));

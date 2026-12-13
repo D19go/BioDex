@@ -34,9 +34,81 @@ public sealed class FaunaPackManager
             FileSystem.PackDirectory,
             cancellationToken);
 
+        // A importação já reduziu o pack ao limite de imagens: não precisa verificar de novo na inicialização.
+        MarkImageLimitChecked(pack.DirectoryPath);
         SetActivePackId(pack.Manifest.PackId);
         SetPackEnabled(pack.Manifest.PackId, true);
         return pack;
+    }
+
+    static string LimitMarkerName => $"limite-{PackGrowthPolicy.MaxImagesPerSpecies}.ok";
+
+    static void MarkImageLimitChecked(string directory)
+    {
+        try
+        {
+            File.WriteAllBytes(Path.Combine(directory, LimitMarkerName), Array.Empty<byte>());
+        }
+        catch
+        {
+            // Sem o marcador, a verificação roda de novo na próxima abertura; não é erro.
+        }
+    }
+
+    // Packs instalados antes do limite (com até 50 imagens por espécie) são reduzidos uma única vez:
+    // ficam as primeiras imagens de cada espécie e o resto é apagado do aparelho. Um marcador em cada pasta
+    // evita repetir. Não mexe nos packs enquanto uma criação está em andamento.
+    public async Task<PackTrimResult> EnforceImageLimitAsync(CancellationToken cancellationToken = default)
+    {
+        Directory.CreateDirectory(FileSystem.PackDirectory);
+        if (PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
+            return PackTrimResult.None;
+
+        var removed = 0;
+        long freed = 0;
+        foreach (var directory in Directory.GetDirectories(FileSystem.PackDirectory))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (File.Exists(Path.Combine(directory, LimitMarkerName)) || !File.Exists(Path.Combine(directory, "manifest.json")))
+                continue;
+
+            try
+            {
+                var result = await Task.Run(() => FaunaPackTrimmer.Trim(directory, PackGrowthPolicy.MaxImagesPerSpecies), cancellationToken);
+                removed += result.RemovedImages;
+                freed += result.FreedBytes;
+                MarkImageLimitChecked(directory);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // Pack que não pôde ser reduzido continua como está e é tentado de novo na próxima abertura.
+            }
+        }
+
+        return new PackTrimResult(removed, freed);
+    }
+
+    // Identifica o conjunto de packs marcados e a versão de cada um (data e tamanho dos arquivos principais).
+    // Só olha metadados de arquivo: serve para saber se algo mudou sem reler os embeddings.
+    public async Task<string> GetLoadSignatureAsync(CancellationToken cancellationToken = default)
+    {
+        var enabled = await GetEnabledPackIdsAsync(cancellationToken);
+        var packs = await ListAsync(cancellationToken);
+        var parts = new List<string>();
+
+        foreach (var pack in packs.Where(pack => enabled.Contains(pack.PackId)).OrderBy(pack => pack.DirectoryPath, StringComparer.Ordinal))
+        {
+            var manifest = new FileInfo(Path.Combine(pack.DirectoryPath, "manifest.json"));
+            var embeddings = new FileInfo(Path.Combine(pack.DirectoryPath, "embeddings.bin"));
+            var species = new FileInfo(Path.Combine(pack.DirectoryPath, "species.json"));
+            parts.Add($"{pack.DirectoryPath}|{manifest.LastWriteTimeUtc.Ticks}|{embeddings.Length}|{species.Length}");
+        }
+
+        return string.Join("\n", parts);
     }
 
     public async Task<IReadOnlyList<InstalledFaunaPack>> ListAsync(CancellationToken cancellationToken = default)

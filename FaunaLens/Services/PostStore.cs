@@ -25,6 +25,20 @@ public static class PostStore
 
     public static string FolderFor(Context context, string postId) => Path.Combine(Root(context), postId);
 
+    // Muda sempre que as publicações mudam. Permite saber se o feed precisa ser refeito sem ler o arquivo.
+    public static string Signature(Context context)
+    {
+        try
+        {
+            var info = new FileInfo(IndexPath(context));
+            return info.Exists ? $"{info.Length}|{info.LastWriteTimeUtc.Ticks}" : "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
     // Mais recentes primeiro. Arquivo ausente ou corrompido vira lista vazia.
     public static List<SavedPost> Load(Context context)
     {

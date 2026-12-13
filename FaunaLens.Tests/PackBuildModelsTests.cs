@@ -29,7 +29,9 @@ public sealed class PackBuildModelsTests : IDisposable
     {
         var options = new PackBuildOptions { PackName = "  Teste  ", ImagesPerSpecies = 500 }.Normalized();
 
-        Assert.Equal(50, options.ImagesPerSpecies);
+        // O limite é de 5 imagens por animal (PackGrowthPolicy), para os packs não passarem de 1 GB no aparelho.
+        Assert.Equal(PackGrowthPolicy.MaxImagesPerSpecies, options.ImagesPerSpecies);
+        Assert.Equal(5, options.ImagesPerSpecies);
         Assert.Equal("Teste", options.PackName);
     }
 
@@ -163,7 +165,9 @@ public sealed class PackBuildModelsTests : IDisposable
         var installed = await new FaunaPackReader().InstallAsync(packPath, Path.Combine(directory, "installed"));
 
         Assert.Equal("grande20261108", installed.Manifest.PackId);
-        Assert.Equal(50, installed.Manifest.ReferencesPerSpecies);
+        // Pack legado com 50 imagens por espécie: a importação mantém só as 5 primeiras.
+        Assert.Equal(PackGrowthPolicy.MaxImagesPerSpecies, installed.Manifest.ReferencesPerSpecies);
+        Assert.All(installed.Entries, entry => Assert.Equal(PackGrowthPolicy.MaxImagesPerSpecies, entry.References.Count));
         Assert.Equal("Rio Grande do Sul", installed.Manifest.BuildSettings!.StateProvince);
         Assert.True(installed.Manifest.BuildSettings.AllowBySa);
         Assert.All(installed.Entries, entry => Assert.Equal(512, entry.Species.Embedding.Length));

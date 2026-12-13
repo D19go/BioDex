@@ -17,6 +17,12 @@ public sealed class PackPropertiesActivity : Activity
 
     LinearLayout? content;
 
+    // Miniaturas: no máximo duas decodificações ao mesmo tempo. Antes, uma tarefa por imagem de todo o pack
+    // disparava junto, o que travava a tela e podia estourar a memória em packs grandes.
+    readonly SemaphoreSlim thumbnailGate = new(2);
+    readonly List<Android.Graphics.Bitmap> thumbnails = new();
+    bool destroyed;
+
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         ThemeController.Apply(this);
@@ -130,20 +136,56 @@ public sealed class PackPropertiesActivity : Activity
 
     async Task LoadThumbnailAsync(string path, ImageView view)
     {
-        var bitmap = await Task.Run(() =>
+        await thumbnailGate.WaitAsync();
+        Android.Graphics.Bitmap? bitmap = null;
+        try
         {
-            try
-            {
-                return ImageLoader.Load(path, 240);
-            }
-            catch
-            {
-                return null;
-            }
-        });
+            if (destroyed)
+                return;
 
-        if (bitmap is not null)
-            view.SetImageBitmap(bitmap);
+            bitmap = await Task.Run(() =>
+            {
+                try
+                {
+                    return ImageLoader.Load(path, 240);
+                }
+                catch
+                {
+                    return null;
+                }
+            });
+        }
+        finally
+        {
+            thumbnailGate.Release();
+        }
+
+        if (bitmap is null)
+            return;
+
+        // A tela pode ter sido fechada enquanto a imagem carregava.
+        if (destroyed)
+        {
+            bitmap.Recycle();
+            bitmap.Dispose();
+            return;
+        }
+
+        thumbnails.Add(bitmap);
+        view.SetImageBitmap(bitmap);
+    }
+
+    protected override void OnDestroy()
+    {
+        destroyed = true;
+        foreach (var bitmap in thumbnails)
+        {
+            bitmap.Recycle();
+            bitmap.Dispose();
+        }
+
+        thumbnails.Clear();
+        base.OnDestroy();
     }
 
     int Dp(int value) => (int)(value * Resources!.DisplayMetrics!.Density);

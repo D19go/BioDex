@@ -14,6 +14,8 @@ namespace FaunaPackCli;
 // Códigos de saída: 0 completo (pack gravado), 1 erro, 3 incompleto (continuar), 4 sem progresso (parar).
 internal static class Program
 {
+    // Mesmo limite do app (PackGrowthPolicy.MaxImagesPerSpecies).
+    const int MaxImagesPerSpecies = 5;
     const int ExitComplete = 0;
     const int ExitError = 1;
     const int ExitIncomplete = 3;
@@ -45,7 +47,8 @@ internal static class Program
         var scientificClass = Required(values, "class");
         var modelPath = Required(values, "model");
         var outputPath = Required(values, "output");
-        var imagesPerSpecies = Math.Clamp(GetInt(values, "images", 50), 1, 50);
+        // No máximo 5 imagens por espécie: packs pequenos e iguais em toda geração (as primeiras 5 válidas, em ordem fixa).
+        var imagesPerSpecies = Math.Clamp(GetInt(values, "images", MaxImagesPerSpecies), 1, MaxImagesPerSpecies);
         var searchPages = Math.Clamp(GetInt(values, "pages", 10), 1, 30);
         // Descoberta: até 300 páginas de 300 ocorrências (padrão 100 = 30 mil ocorrências).
         var discoveryPages = Math.Clamp(GetInt(values, "discovery-pages", 100), 1, 300);

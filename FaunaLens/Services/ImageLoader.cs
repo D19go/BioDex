@@ -37,6 +37,22 @@ public static class ImageLoader
         return rotated;
     }
 
+    /// <summary>
+    /// Largura e altura que a imagem terá depois de aberta (já com a rotação EXIF), lendo só o cabeçalho:
+    /// não decodifica os pixels. Serve para reservar o espaço na tela antes de carregar a imagem.
+    /// </summary>
+    public static (int Width, int Height) ReadSize(string path)
+    {
+        var bounds = new BitmapFactory.Options { InJustDecodeBounds = true };
+        BitmapFactory.DecodeFile(path, bounds);
+        if (bounds.OutWidth <= 0 || bounds.OutHeight <= 0)
+            return (0, 0);
+
+        return ReadRotation(path) is 90 or 270
+            ? (bounds.OutHeight, bounds.OutWidth)
+            : (bounds.OutWidth, bounds.OutHeight);
+    }
+
     static int ReadRotation(string path)
     {
         try

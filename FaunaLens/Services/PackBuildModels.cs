@@ -10,7 +10,7 @@ namespace FaunaLens.Services;
 public sealed class PackBuildOptions
 {
     public const int MinImagesPerSpecies = 1;
-    public const int MaxImagesPerSpecies = 50;
+    public const int MaxImagesPerSpecies = PackGrowthPolicy.MaxImagesPerSpecies;
 
     public string PackName { get; set; } = "";
     // Código ISO de duas letras (BR, AR, US...). Padrão: Brasil, como nas versões anteriores.

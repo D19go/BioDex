@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FaunaLens.Models;
 
 namespace FaunaLens.Services;
@@ -28,7 +29,13 @@ public sealed class FaunaPackReader
 
         try
         {
-            await Task.Run(() => ExtractAndValidate(sourcePath, temporaryDirectory, cancellationToken), cancellationToken);
+            await Task.Run(() =>
+            {
+                // Imagens além do limite nem chegam a ser gravadas; depois, species.json, embeddings.bin e manifest
+                // são ajustados para as imagens que ficaram.
+                ExtractAndValidate(sourcePath, temporaryDirectory, PackGrowthPolicy.MaxImagesPerSpecies, cancellationToken);
+                FaunaPackTrimmer.Trim(temporaryDirectory, PackGrowthPolicy.MaxImagesPerSpecies);
+            }, cancellationToken);
             var manifest = await ReadJsonAsync<FaunaPackManifest>(Path.Combine(temporaryDirectory, "manifest.json"), cancellationToken);
             ValidateManifest(manifest);
             var finalDirectory = Path.Combine(destinationDirectory, SanitizePackId(manifest.PackId));
@@ -81,12 +88,29 @@ public sealed class FaunaPackReader
         }
 
         var counts = entries.Select(entry => entry.References.Count).ToList();
-        var vectors = await ReadVectorsAsync(Path.Combine(packDirectory, manifest.EmbeddingFile), counts, manifest.ReferencesPerSpecies, cancellationToken);
+        var embeddingPath = Path.Combine(packDirectory, manifest.EmbeddingFile);
+        var referencesPerSpecies = manifest.ReferencesPerSpecies;
+
+        // Só a média de cada espécie fica na memória. O vetor de cada imagem não é guardado: a identificação
+        // só usa a média, e guardar todos custava RAM proporcional à quantidade de imagens do pack.
+        // A leitura roda em segundo plano, mesmo que quem chamou esteja na thread de interface.
+        var means = await Task.Run(() =>
+        {
+            var sums = counts.Select(_ => new float[ExpectedDimension]).ToArray();
+            ForEachVector(embeddingPath, counts, referencesPerSpecies, cancellationToken, (speciesIndex, vector) =>
+            {
+                var sum = sums[speciesIndex];
+                var count = counts[speciesIndex];
+                for (var i = 0; i < ExpectedDimension; i++) sum[i] += vector[i] / count;
+            });
+            foreach (var sum in sums) Normalize(sum);
+            return sums;
+        }, cancellationToken);
+
         for (var i = 0; i < entries.Count; i++)
         {
-            entries[i].Species.Embedding = Mean(vectors[i]);
-            entries[i].Species.ReferenceCount = vectors[i].Count;
-            entries[i].Species.ReferenceEmbeddings = vectors[i].ToArray();
+            entries[i].Species.Embedding = means[i];
+            entries[i].Species.ReferenceCount = counts[i];
             entries[i].Species.ImagePaths = entries[i].References
                 .Select(reference => Path.Combine(packDirectory, reference.File))
                 .Where(File.Exists)
@@ -125,16 +149,43 @@ public sealed class FaunaPackReader
     public async Task<List<List<float[]>>> ReadReferenceEmbeddingsAsync(FaunaPackData data, CancellationToken cancellationToken = default)
     {
         var counts = data.Entries.Select(entry => entry.References.Count).ToList();
-        return await ReadVectorsAsync(
-            Path.Combine(data.DirectoryPath, data.Manifest.EmbeddingFile),
-            counts,
-            data.Manifest.ReferencesPerSpecies,
-            cancellationToken);
+        var path = Path.Combine(data.DirectoryPath, data.Manifest.EmbeddingFile);
+        var referencesPerSpecies = data.Manifest.ReferencesPerSpecies;
+        return await Task.Run(() =>
+        {
+            var output = counts.Select(count => new List<float[]>(count)).ToList();
+            ForEachVector(path, counts, referencesPerSpecies, cancellationToken,
+                (speciesIndex, vector) => output[speciesIndex].Add((float[])vector.Clone()));
+            return output;
+        }, cancellationToken);
     }
 
-    static void ExtractAndValidate(string sourcePath, string destinationDirectory, CancellationToken cancellationToken)
+    // Imagens que passam do limite por espécie, segundo o species.json do zip. Vazio se o arquivo não puder ser lido:
+    // aí a validação normal do pack reporta o problema.
+    static HashSet<string> FindExcessImages(ZipArchive archive, int limit)
+    {
+        var entry = archive.Entries.FirstOrDefault(item =>
+            string.Equals(FaunaPackTrimmer.NormalizeRelative(item.FullName), "species.json", StringComparison.OrdinalIgnoreCase));
+        if (entry is null || entry.Length > 64L * 1024 * 1024)
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            using var stream = entry.Open();
+            return JsonNode.Parse(stream) is JsonArray species
+                ? FaunaPackTrimmer.FindExcessFiles(species, limit)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (JsonException)
+        {
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    static void ExtractAndValidate(string sourcePath, string destinationDirectory, int imageLimit, CancellationToken cancellationToken)
     {
         using var archive = ZipFile.OpenRead(sourcePath);
+        var excess = FindExcessImages(archive, imageLimit);
         long extractedBytes = 0;
         foreach (var entry in archive.Entries)
         {
@@ -143,6 +194,7 @@ public sealed class FaunaPackReader
             var relative = entry.FullName.Replace('\\', '/').TrimStart('/');
             if (relative.Contains("../", StringComparison.Ordinal) || relative.Equals("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
                 throw new InvalidDataException("O FaunaPack contém um caminho de arquivo inválido.");
+            if (excess.Contains(relative)) continue;
             if (entry.Length > MaxExtractedBytes || extractedBytes > MaxExtractedBytes - entry.Length)
                 throw new InvalidDataException("O FaunaPack excede o limite de armazenamento permitido.");
             var target = Path.GetFullPath(Path.Combine(destinationDirectory, relative));
@@ -165,8 +217,10 @@ public sealed class FaunaPackReader
             ?? throw new InvalidDataException($"Arquivo JSON inválido: {Path.GetFileName(path)}.");
     }
 
-    // Lê os vetores de todas as imagens. counts[i] é a quantidade de imagens da espécie i.
-    static async Task<List<List<float[]>>> ReadVectorsAsync(string path, IReadOnlyList<int> counts, int referencesPerSpecies, CancellationToken cancellationToken)
+    // Percorre os vetores do embeddings.bin, já normalizados, na ordem do species.json. counts[i] é a quantidade
+    // de imagens da espécie i. O mesmo array é reaproveitado a cada chamada: quem precisar guardar o vetor deve copiá-lo.
+    // Lê em blocos (um vetor por leitura) em vez de float por float, e não mantém o arquivo inteiro na memória.
+    static void ForEachVector(string path, IReadOnlyList<int> counts, int referencesPerSpecies, CancellationToken cancellationToken, Action<int, float[]> onVector)
     {
         if (!File.Exists(path)) throw new InvalidDataException("embeddings.bin não encontrado.");
 
@@ -176,44 +230,33 @@ public sealed class FaunaPackReader
         var actualBytes = new FileInfo(path).Length;
         if (actualBytes != expectedBytes) throw new InvalidDataException($"embeddings.bin possui tamanho incompatível. Esperado: {expectedBytes} bytes; recebido: {actualBytes}.");
 
-        var output = new List<List<float[]>>(counts.Count);
-        await using var stream = File.OpenRead(path);
-        using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: false);
-        var magic = Encoding.ASCII.GetString(reader.ReadBytes(4));
-        var version = reader.ReadInt32();
-        var fileSpeciesCount = reader.ReadInt32();
-        var fileReferences = reader.ReadInt32();
-        var fileDimension = reader.ReadInt32();
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
+        var header = new byte[4 + sizeof(int) * 4];
+        stream.ReadExactly(header, 0, header.Length);
+        var magic = Encoding.ASCII.GetString(header, 0, 4);
+        var version = BitConverter.ToInt32(header, 4);
+        var fileSpeciesCount = BitConverter.ToInt32(header, 8);
+        var fileReferences = BitConverter.ToInt32(header, 12);
+        var fileDimension = BitConverter.ToInt32(header, 16);
         if (magic != Magic) throw new InvalidDataException("embeddings.bin não é um FaunaPack válido.");
         if (version is < 1 or > MaxFormatVersion) throw new InvalidDataException($"Versão de FaunaPack não suportada: {version}.");
         if (fileSpeciesCount != counts.Count) throw new InvalidDataException("A quantidade de espécies não coincide com species.json.");
         if (fileReferences != referencesPerSpecies) throw new InvalidDataException("A quantidade de referências não coincide com o manifesto.");
         if (fileDimension != ExpectedDimension) throw new InvalidDataException("A dimensão dos embeddings não é compatível com BioCLIP v1.");
 
+        var bytes = new byte[ExpectedDimension * sizeof(float)];
+        var vector = new float[ExpectedDimension];
         for (var speciesIndex = 0; speciesIndex < counts.Count; speciesIndex++)
         {
-            var vectors = new List<float[]>(counts[speciesIndex]);
             for (var referenceIndex = 0; referenceIndex < counts[speciesIndex]; referenceIndex++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var vector = new float[ExpectedDimension];
-                for (var i = 0; i < ExpectedDimension; i++) vector[i] = reader.ReadSingle();
+                stream.ReadExactly(bytes, 0, bytes.Length);
+                Buffer.BlockCopy(bytes, 0, vector, 0, bytes.Length);
                 Normalize(vector);
-                vectors.Add(vector);
+                onVector(speciesIndex, vector);
             }
-            output.Add(vectors);
         }
-        return output;
-    }
-
-    // Embedding da espécie: média normalizada das imagens.
-    static float[] Mean(List<float[]> vectors)
-    {
-        var mean = new float[ExpectedDimension];
-        foreach (var vector in vectors)
-            for (var i = 0; i < ExpectedDimension; i++) mean[i] += vector[i] / vectors.Count;
-        Normalize(mean);
-        return mean;
     }
 
     static void ValidateManifest(FaunaPackManifest manifest)

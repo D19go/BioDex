@@ -69,7 +69,7 @@ public sealed class MainForm : Form
 
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
         AddNumeric(options, "Espécies:", maxSpecies, 1, 500, 50, 65);
-        AddNumeric(options, "Imagens/espécie:", imagesPerSpecies, 1, 50, 2, 65);
+        AddNumeric(options, "Imagens/espécie:", imagesPerSpecies, 1, 5, 2, 65);
         AddNumeric(options, "Páginas GBIF:", searchPages, 1, 30, 10, 55);
         allowBySa.Text = "Aceitar CC BY-SA";
         allowBySa.AutoSize = true;
