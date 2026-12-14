@@ -14,8 +14,9 @@ namespace FaunaPackCli;
 // Códigos de saída: 0 completo (pack gravado), 1 erro, 3 incompleto (continuar), 4 sem progresso (parar).
 internal static class Program
 {
-    // Mesmo limite do app (PackGrowthPolicy.MaxImagesPerSpecies).
-    const int MaxImagesPerSpecies = 5;
+    // Fotos usadas no embedding (até 50); só as primeiras 5 ficam guardadas no pack (PackLimits).
+    const int MaxImagesPerSpecies = PackLimits.MaxImagesPerSpecies;
+    const int DefaultImagesPerSpecies = PackLimits.MaxStoredImagesPerSpecies;
     const int ExitComplete = 0;
     const int ExitError = 1;
     const int ExitIncomplete = 3;
@@ -47,8 +48,11 @@ internal static class Program
         var scientificClass = Required(values, "class");
         var modelPath = Required(values, "model");
         var outputPath = Required(values, "output");
-        // No máximo 5 imagens por espécie: packs pequenos e iguais em toda geração (as primeiras 5 válidas, em ordem fixa).
-        var imagesPerSpecies = Math.Clamp(GetInt(values, "images", MaxImagesPerSpecies), 1, MaxImagesPerSpecies);
+        // Até 50 fotos por espécie entram no embedding; só as 5 primeiras válidas (ordem fixa) ficam salvas no pack.
+        var requestedImages = GetInt(values, "images", DefaultImagesPerSpecies);
+        var imagesPerSpecies = Math.Clamp(requestedImages, 1, MaxImagesPerSpecies);
+        if (imagesPerSpecies != requestedImages)
+            Log($"Imagens por espécie ajustado de {requestedImages} para {imagesPerSpecies} (limite {MaxImagesPerSpecies}).");
         var searchPages = Math.Clamp(GetInt(values, "pages", 10), 1, 30);
         // Descoberta: até 300 páginas de 300 ocorrências (padrão 100 = 30 mil ocorrências).
         var discoveryPages = Math.Clamp(GetInt(values, "discovery-pages", 100), 1, 300);
@@ -210,7 +214,7 @@ internal static class Program
         {
             foreach (var media in occurrence.Media)
             {
-                if (result.References.Count >= imagesPerSpecies)
+                if (result.SampleCount >= imagesPerSpecies)
                     return result;
                 if (!GbifLicense.IsAllowed(media.License, allowBySa: false))
                     continue;
@@ -233,12 +237,20 @@ internal static class Program
                     if (!usedHashes.Add(hash))
                         continue;
 
-                    var index = result.References.Count + 1;
-                    await File.WriteAllBytesAsync(Path.Combine(folder, $"{index}.jpg"), thumbnail);
-
                     var vector = encoder.Encode(thumbnail);
                     if (vector.Length != 512)
                         throw new InvalidOperationException($"Embedding inesperado: {vector.Length} dimensões.");
+
+                    // Depois das fotos guardadas, só o vetor é aproveitado; o arquivo nem é gravado.
+                    if (result.References.Count >= PackLimits.MaxStoredImagesPerSpecies)
+                    {
+                        result.AddExtra(vector, occurrence.Key);
+                        Log($"  {species.CommonName}: imagem {result.SampleCount}/{imagesPerSpecies} só no embedding (GBIF {occurrence.Key})");
+                        continue;
+                    }
+
+                    var index = result.References.Count + 1;
+                    await File.WriteAllBytesAsync(Path.Combine(folder, $"{index}.jpg"), thumbnail);
 
                     result.Embeddings.Add(vector);
                     result.References.Add(new ReferenceImageInfo
@@ -254,7 +266,7 @@ internal static class Program
                         Dataset = occurrence.DatasetName
                     });
 
-                    Log($"  {species.CommonName}: imagem {index}/{imagesPerSpecies} (GBIF {occurrence.Key}, {media.License})");
+                    Log($"  {species.CommonName}: imagem {result.SampleCount}/{imagesPerSpecies} (GBIF {occurrence.Key}, {media.License})");
                 }
                 catch (Exception ex)
                 {
@@ -274,7 +286,10 @@ internal static class Program
         {
             Species = pack.Species,
             References = pack.References,
-            Embeddings = pack.Embeddings.Select(ToBase64).ToList()
+            Embeddings = pack.Embeddings.Select(ToBase64).ToList(),
+            ExtraSamples = pack.ExtraSamples,
+            ExtraSum = pack.ExtraSum is null ? null : ToBase64(pack.ExtraSum),
+            ExtraGbifIds = pack.ExtraGbifIds
         };
 
         var path = SpeciesFile(speciesDir, pack.Species);
@@ -292,7 +307,10 @@ internal static class Program
         {
             Species = record.Species,
             References = record.References,
-            Embeddings = record.Embeddings.Select(FromBase64).ToList()
+            Embeddings = record.Embeddings.Select(FromBase64).ToList(),
+            ExtraSamples = record.ExtraSamples,
+            ExtraSum = record.ExtraSum is null ? null : FromBase64(record.ExtraSum),
+            ExtraGbifIds = record.ExtraGbifIds
         };
     }
 

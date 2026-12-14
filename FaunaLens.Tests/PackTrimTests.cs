@@ -9,7 +9,7 @@ namespace FaunaLens.Tests;
 // determinística, sem deixar arquivos excedentes e com species.json, embeddings.bin e manifest coerentes.
 public sealed class PackTrimTests : IDisposable
 {
-    const int Limit = PackGrowthPolicy.MaxImagesPerSpecies;
+    const int Limit = PackGrowthPolicy.MaxStoredImagesPerSpecies;
     readonly string directory = Path.Combine(Path.GetTempPath(), "faunalens-trim-" + Guid.NewGuid().ToString("N"));
 
     public PackTrimTests() => Directory.CreateDirectory(directory);
@@ -70,6 +70,17 @@ public sealed class PackTrimTests : IDisposable
             ? Directory.GetFiles(Path.Combine(packDirectory, "images"), "*.jpg", SearchOption.AllDirectories).Length
             : 0;
 
+    static float[] MeanOf(IEnumerable<float[]> vectors)
+    {
+        var list = vectors.ToList();
+        var mean = new float[512];
+        foreach (var vector in list)
+            for (var i = 0; i < 512; i++) mean[i] += vector[i] / list.Count;
+        var norm = (float)Math.Sqrt(mean.Sum(x => x * x));
+        for (var i = 0; i < 512; i++) mean[i] /= norm;
+        return mean;
+    }
+
     static float Cosine(float[] a, float[] b) => a.Zip(b).Sum(pair => pair.First * pair.Second);
 
     [Fact]
@@ -90,9 +101,12 @@ public sealed class PackTrimTests : IDisposable
         Assert.False(File.Exists(Path.Combine(pack.DirectoryPath, "images", "a", "6.jpg")));
         Assert.All(pack.Entries.SelectMany(entry => entry.Species.ImagePaths), image => Assert.True(File.Exists(image)));
 
-        // embeddings.bin com exatamente o necessário: cabeçalho de 20 bytes + 5 vetores de 512 floats por espécie.
+        // embeddings.bin: cabeçalho de 20 bytes + por espécie 5 vetores das fotos guardadas e 1 vetor somado das removidas.
         var embeddings = new FileInfo(Path.Combine(pack.DirectoryPath, "embeddings.bin"));
-        Assert.Equal(20L + 2 * Limit * 512 * sizeof(float), embeddings.Length);
+        Assert.Equal(20L + 2 * (Limit + 1) * 512 * sizeof(float), embeddings.Length);
+        Assert.Equal(3, pack.Manifest.FormatVersion);
+        Assert.All(pack.Entries, entry => Assert.Equal(7, entry.ExtraSamples));
+        Assert.Equal(new long[] { 6, 7, 8, 9, 10, 11, 12 }, pack.Entries[0].ExtraGbifIds!.ToArray());
 
         // Os vetores que ficaram são os mesmos das 5 primeiras imagens.
         var vectors = await new FaunaPackReader().ReadReferenceEmbeddingsAsync(pack);
@@ -165,18 +179,18 @@ public sealed class PackTrimTests : IDisposable
         Assert.Equal(PackTrimResult.None, FaunaPackTrimmer.Trim(legacy, Limit));
         Assert.Empty(Directory.GetFiles(legacy, "*.trim", SearchOption.AllDirectories));
 
-        // O embedding médio de cada espécie é o das imagens que ficaram.
+        // O embedding médio de cada espécie continua sendo o de TODAS as imagens originais, inclusive as removidas.
         for (var s = 0; s < 2; s++)
         {
-            var mean = new float[512];
-            for (var r = 0; r < Limit; r++)
-                for (var i = 0; i < 512; i++) mean[i] += original[s].Embeddings[r][i] / Limit;
-            var norm = (float)Math.Sqrt(mean.Sum(x => x * x));
-            for (var i = 0; i < 512; i++) mean[i] /= norm;
-
-            Assert.True(Cosine(mean, pack.Entries[s].Species.Embedding) > 0.999f);
-            Assert.Equal(Limit, pack.Entries[s].Species.ReferenceCount);
+            var mean = MeanOf(original[s].Embeddings);
+            Assert.True(Cosine(mean, pack.Entries[s].Species.Embedding) > 0.9999f);
+            Assert.Equal(12, pack.Entries[s].Species.ReferenceCount);
         }
+
+        // Rodar o corte de novo (já em formato 3, dentro do limite) não muda nada.
+        var vectors = await new FaunaPackReader().ReadSpeciesVectorsAsync(pack);
+        Assert.All(vectors, item => Assert.Equal(Limit, item.Stored.Count));
+        Assert.All(vectors, item => Assert.Equal(7, item.ExtraSamples));
     }
 
     [Fact]
@@ -214,6 +228,38 @@ public sealed class PackTrimTests : IDisposable
         Assert.Equal(3, pack.Entries[0].Species.ReferenceCount);
         // O vetor de cada imagem não fica na memória: só a média da espécie é usada na identificação.
         Assert.Empty(pack.Entries[0].Species.ReferenceEmbeddings);
+    }
+
+    // Pack já com fotos só de embedding (formato 3): escreve, lê, calcula a média e reaproveita os vetores.
+    [Fact]
+    public async Task PackWithEmbeddingOnlyImagesRoundTrips()
+    {
+        var work = Path.Combine(directory, "work-extras");
+        var random = new Random(5);
+        var item = Species("a", 5, random, work);
+        var extras = Enumerable.Range(0, 8).Select(_ => RandomUnitVector(random)).ToList();
+        for (var i = 0; i < extras.Count; i++) item.AddExtra(extras[i], 100 + i);
+        Assert.Equal(13, item.SampleCount);
+
+        var path = Path.Combine(directory, "extras.faunapack");
+        PackWriter.Write(path, "extras", new List<PackSpecies> { item }, work, "extras20261213");
+
+        var pack = await new FaunaPackReader().InstallAsync(path, Path.Combine(directory, "installed"));
+
+        Assert.Equal(3, pack.Manifest.FormatVersion);
+        Assert.Equal(5, pack.Entries[0].References.Count);
+        Assert.Equal(8, pack.Entries[0].ExtraSamples);
+        Assert.Equal(13, pack.Entries[0].Species.ReferenceCount);
+        Assert.Equal(5, ImageFiles(pack.DirectoryPath));
+
+        var all = item.Embeddings.Concat(extras);
+        Assert.True(Cosine(MeanOf(all), pack.Entries[0].Species.Embedding) > 0.9999f);
+
+        var vectors = await new FaunaPackReader().ReadSpeciesVectorsAsync(pack);
+        Assert.Equal(5, vectors[0].Stored.Count);
+        Assert.Equal(8, vectors[0].ExtraSamples);
+        Assert.NotNull(vectors[0].ExtraSum);
+        Assert.Equal(new long[] { 100, 101, 102, 103, 104, 105, 106, 107 }, pack.Entries[0].ExtraGbifIds!.ToArray());
     }
 
     [Fact]

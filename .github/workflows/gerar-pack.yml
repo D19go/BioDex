@@ -21,7 +21,7 @@ on:
         required: true
         default: "10"
       images_per_species:
-        description: "Imagens por espécie (1 a 5; o limite do app é 5)"
+        description: "Imagens usadas no embedding por espécie (1 a 50; só 5 ficam salvas no pack)"
         required: true
         default: "5"
       search_pages:

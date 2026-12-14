@@ -33,8 +33,13 @@ public static class PackWriter
         if (species.Any(x => x.Embeddings.Count != x.References.Count))
             throw new InvalidOperationException("Cada imagem do pack precisa de um embedding.");
 
-        // Mesma quantidade em todas as espécies: formato 1, igual ao de sempre. Caso contrário: formato 2.
-        var formatVersion = counts.All(c => c == counts[0]) ? 1 : 2;
+        if (species.Any(x => x.ExtraSamples > 0 && (x.ExtraSum is null || x.ExtraSum.Length != 512)))
+            throw new InvalidOperationException("As fotos usadas só no embedding precisam do vetor somado (512 valores).");
+
+        // Mesma quantidade em todas as espécies: formato 1, igual ao de sempre. Quantidades diferentes: formato 2.
+        // Com fotos usadas só no embedding (sem arquivo no pack): formato 3, que guarda um vetor somado a mais por espécie.
+        var hasExtras = species.Any(x => x.ExtraSamples > 0);
+        var formatVersion = hasExtras ? 3 : counts.All(c => c == counts[0]) ? 1 : 2;
         var referencesPerSpecies = counts.Max();
 
         var packId = packIdOverride ?? Slug(packName);
@@ -56,10 +61,12 @@ public static class PackWriter
         if (Directory.Exists(staging)) Directory.Delete(staging, true);
         Directory.CreateDirectory(Path.Combine(staging, "images"));
 
-        var cleanSpecies = species.Select(x => new
+        var cleanSpecies = species.Select(x => new SpeciesFileEntry
         {
-            x.Species,
-            x.References
+            Species = x.Species,
+            References = x.References,
+            ExtraSamples = x.ExtraSamples,
+            ExtraGbifIds = x.ExtraGbifIds.Count > 0 ? x.ExtraGbifIds : null
         }).ToList();
 
         File.WriteAllText(Path.Combine(staging, "manifest.json"), JsonSerializer.Serialize(manifest, JsonOptions), new UTF8Encoding(false));
@@ -74,9 +81,19 @@ public static class PackWriter
             writer.Write(referencesPerSpecies);
             writer.Write(512);
             foreach (var item in species)
+            {
                 foreach (var vector in item.Embeddings)
                     foreach (var value in vector)
                         writer.Write(value);
+
+                // Formato 3: depois dos vetores das fotos guardadas vem o vetor somado das fotos que só entraram no embedding.
+                if (formatVersion == 3)
+                {
+                    var extra = item.ExtraSum ?? new float[512];
+                    foreach (var value in extra)
+                        writer.Write(value);
+                }
+            }
         }
 
         foreach (var item in species)
@@ -93,6 +110,18 @@ public static class PackWriter
         ZipFile.CreateFromDirectory(staging, outputPath, CompressionLevel.Optimal, false);
     }
 
+    // Uma espécie no species.json. ExtraSamples e ExtraGbifIds só aparecem quando há fotos usadas só no embedding.
+    sealed class SpeciesFileEntry
+    {
+        public SpeciesInput Species { get; set; } = new();
+        public List<ReferenceImageInfo> References { get; set; } = new();
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int ExtraSamples { get; set; }
+
+        public List<long>? ExtraGbifIds { get; set; }
+    }
+
     public static void WriteCompatibilityJson(string outputPath, IReadOnlyList<PackSpecies> species)
     {
         var output = species.Select(item =>
@@ -100,7 +129,10 @@ public static class PackWriter
             var mean = new float[512];
             foreach (var vector in item.Embeddings)
                 for (var i = 0; i < mean.Length && i < vector.Length; i++)
-                    mean[i] += vector[i] / item.Embeddings.Count;
+                    mean[i] += vector[i] / item.SampleCount;
+            if (item.ExtraSum is not null)
+                for (var i = 0; i < mean.Length && i < item.ExtraSum.Length; i++)
+                    mean[i] += item.ExtraSum[i] / item.SampleCount;
             Normalize(mean);
             return new
             {
@@ -113,7 +145,7 @@ public static class PackWriter
                 item.Species.Habitat,
                 item.Species.Curiosities,
                 Embedding = mean,
-                ReferenceCount = item.References.Count,
+                ReferenceCount = item.SampleCount,
                 EmbeddingModel = "bioclip-v1-image-encoder"
             };
         }).ToList();

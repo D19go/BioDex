@@ -3,9 +3,13 @@ namespace FaunaLens.Services;
 // Regras de ampliação de um pack. Sem dependências do Android, para que os testes consigam compilar este arquivo.
 public static class PackGrowthPolicy
 {
-    // Limite de imagens por espécie em um pack. Cinco bastam para identificar e mantêm o pack pequeno
-    // (com 50 por espécie, os packs passavam de 1 GB no aparelho). Packs com mais imagens são reduzidos na importação.
-    public const int MaxImagesPerSpecies = 5;
+    // Fotos guardadas por espécie (arquivos no pack e no aparelho). Cinco bastam para mostrar e mantêm o pack pequeno
+    // (com 50 por espécie, os packs passavam de 1 GB no aparelho). Packs com mais fotos guardadas são reduzidos na importação.
+    public const int MaxStoredImagesPerSpecies = FaunaPackBuilder.PackLimits.MaxStoredImagesPerSpecies;
+
+    // Fotos que podem entrar no cálculo do embedding de uma espécie. As que passam das guardadas são processadas e
+    // descartadas: só o vetor delas fica no pack (formato 3).
+    public const int MaxImagesPerSpecies = FaunaPackBuilder.PackLimits.MaxImagesPerSpecies;
 
     // A cada N espécies novas, uma espécie que já está no pack recebe imagens novas.
     public const int NewAnimalsPerRepeat = 5;
@@ -18,7 +22,8 @@ public static class PackGrowthPolicy
     public static bool ShouldCheckpoint(DateTime lastSavedUtc, DateTime nowUtc, TimeSpan interval) =>
         nowUtc - lastSavedUtc >= interval;
 
-    // Quantas imagens novas uma espécie ainda pode receber sem passar do limite.
+    // Quantas fotos novas uma espécie ainda pode usar no embedding sem passar do limite.
+    // existingImages conta as guardadas e as usadas só no embedding.
     public static int NewImagesAllowed(int existingImages, int requested)
     {
         var room = MaxImagesPerSpecies - Math.Max(0, existingImages);

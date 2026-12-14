@@ -41,7 +41,7 @@ public sealed class FaunaPackManager
         return pack;
     }
 
-    static string LimitMarkerName => $"limite-{PackGrowthPolicy.MaxImagesPerSpecies}.ok";
+    static string LimitMarkerName => $"limite-{PackGrowthPolicy.MaxStoredImagesPerSpecies}.ok";
 
     static void MarkImageLimitChecked(string directory)
     {
@@ -74,7 +74,7 @@ public sealed class FaunaPackManager
 
             try
             {
-                var result = await Task.Run(() => FaunaPackTrimmer.Trim(directory, PackGrowthPolicy.MaxImagesPerSpecies), cancellationToken);
+                var result = await Task.Run(() => FaunaPackTrimmer.Trim(directory, PackGrowthPolicy.MaxStoredImagesPerSpecies), cancellationToken);
                 removed += result.RemovedImages;
                 freed += result.FreedBytes;
                 MarkImageLimitChecked(directory);

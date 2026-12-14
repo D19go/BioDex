@@ -122,7 +122,7 @@ public sealed class AppPackBuilder
             if (baseline is not null)
             {
                 existing = await new FaunaPackReader().LoadInstalledAsync(baseline.DirectoryPath, ct);
-                var vectors = await new FaunaPackReader().ReadReferenceEmbeddingsAsync(existing, ct);
+                var vectors = await new FaunaPackReader().ReadSpeciesVectorsAsync(existing, ct);
                 log($"Ampliando \"{existing.Manifest.PackName}\": {existing.Entries.Count} espécies já estão no pack.");
 
                 for (var s = 0; s < existing.Entries.Count; s++)
@@ -175,7 +175,7 @@ public sealed class AppPackBuilder
 
                 log($"[{index + 1}/{queue.Count}] {(known ? "já no pack" : "nova")}: {entry.Species.CommonName} — {entry.Species.ScientificName}");
 
-                var wanted = PackGrowthPolicy.NewImagesAllowed(entry.References.Count, options.ImagesPerSpecies);
+                var wanted = PackGrowthPolicy.NewImagesAllowed(entry.SampleCount, options.ImagesPerSpecies);
                 var added = wanted == 0
                     ? 0
                     : await CollectImagesAsync(gbif, entry, options, wanted, work, ct, CheckpointIfDueAsync);
@@ -186,7 +186,7 @@ public sealed class AppPackBuilder
                         ? $"  limite de {PackGrowthPolicy.MaxImagesPerSpecies} imagens atingido"
                         : added == 0
                             ? "  sem imagens novas licenciadas"
-                            : $"  +{added} imagem(ns) nova(s); total {entry.References.Count}");
+                            : $"  +{added} imagem(ns) nova(s); total {entry.SampleCount} no embedding ({entry.References.Count} guardadas)");
                 }
                 else if (entry.References.Count == 0)
                 {
@@ -196,9 +196,9 @@ public sealed class AppPackBuilder
                 {
                     all.Add(entry);
                     byId[entry.Species.Id] = entry;
-                    log(entry.References.Count >= options.ImagesPerSpecies
-                        ? $"  OK: {entry.References.Count} imagens + embeddings."
-                        : $"  PARCIAL: {entry.References.Count} de {options.ImagesPerSpecies} imagens (salva mesmo assim).");
+                    log(entry.SampleCount >= options.ImagesPerSpecies
+                        ? $"  OK: {entry.SampleCount} imagens no embedding, {entry.References.Count} guardadas no pack."
+                        : $"  PARCIAL: {entry.SampleCount} de {options.ImagesPerSpecies} imagens (salva mesmo assim).");
                 }
 
                 inProgress = null;
@@ -230,7 +230,7 @@ public sealed class AppPackBuilder
     }
 
     // Copia as imagens de um pack existente para a pasta de trabalho, numeradas de novo (1, 2, ...).
-    static PackSpecies CopyExisting(FaunaPackData pack, FaunaPackSpeciesEntry source, List<float[]> vectors, string work)
+    static PackSpecies CopyExisting(FaunaPackData pack, FaunaPackSpeciesEntry source, FaunaPackSpeciesVectors vectors, string work)
     {
         var id = source.Species.Id;
         var folder = Path.Combine(work, "references", id);
@@ -256,7 +256,15 @@ public sealed class AppPackBuilder
                 RightsHolder = reference.RightsHolder,
                 Dataset = reference.Dataset
             });
-            item.Embeddings.Add(vectors[r]);
+            item.Embeddings.Add(vectors.Stored[r]);
+        }
+
+        // Fotos que só entraram no embedding: sem arquivo, mas contam para a média e não podem ser baixadas de novo.
+        if (source.ExtraSamples > 0 && vectors.ExtraSum is not null)
+        {
+            item.ExtraSamples = source.ExtraSamples;
+            item.ExtraSum = (float[])vectors.ExtraSum.Clone();
+            item.ExtraGbifIds = source.ExtraGbifIds?.ToList() ?? new List<long>();
         }
 
         return item;
@@ -306,6 +314,9 @@ public sealed class AppPackBuilder
         var usedMedia = new HashSet<string>(entry.References.Select(x => x.SourceUrl), StringComparer.OrdinalIgnoreCase);
         var usedHashes = new HashSet<string>(ExistingHashes(work, species.Id, entry.References), StringComparer.OrdinalIgnoreCase);
         var usedOccurrences = new HashSet<long>(entry.References.Select(x => x.GbifId));
+        // Registros cujas fotos já entraram só no embedding: não há arquivo para comparar, então ficam de fora.
+        var embeddedOnly = new HashSet<long>(entry.ExtraGbifIds);
+        candidates = candidates.Where(o => !embeddedOnly.Contains(o.Key)).ToList();
         var fresh = candidates.Where(o => !usedOccurrences.Contains(o.Key)).ToList();
         var reused = candidates.Where(o => usedOccurrences.Contains(o.Key)).ToList();
         var passes = new (List<GbifOccurrence> Group, int Limit)[]
@@ -409,7 +420,7 @@ public sealed class AppPackBuilder
                     added++;
                     consecutiveFailures = 0;
                     takenPerOccurrence[key] = takenPerOccurrence.GetValueOrDefault(key) + 1;
-                    log($"  imagem {entry.References.Count} pronta ({added}/{wanted} nesta rodada)");
+                    log($"  imagem {entry.SampleCount} pronta ({added}/{wanted} nesta rodada)");
                 }
             }
             catch (OperationCanceledException)
@@ -478,18 +489,43 @@ public sealed class AppPackBuilder
             return false;
 
         var species = entry.Species;
+        // Até o limite de fotos guardadas a imagem vai para o pack; depois disso só o vetor dela é aproveitado.
+        var stored = entry.References.Count < PackGrowthPolicy.MaxStoredImagesPerSpecies;
         var index = entry.References.Count + 1;
-        var localPath = Path.Combine(folder, $"{index}.jpg");
+        var localPath = stored
+            ? Path.Combine(folder, $"{index}.jpg")
+            : Path.Combine(folder, $"extra_{Guid.NewGuid():N}.tmp");
         await File.WriteAllBytesAsync(localPath, thumbnail, ct);
 
         var embedStarted = DateTime.UtcNow;
-        var vector = await Task.Run(() => engine.EncodeImage(localPath), ct);
+        float[] vector;
+        try
+        {
+            vector = await Task.Run(() => engine.EncodeImage(localPath), ct);
+        }
+        catch
+        {
+            TryDelete(localPath);
+            throw;
+        }
+
         var embedMs = (DateTime.UtcNow - embedStarted).TotalMilliseconds;
         if (vector.Length != EmbeddingDimension)
+        {
+            TryDelete(localPath);
             throw new InvalidOperationException($"Embedding inesperado: {vector.Length} dimensões.");
+        }
 
         var occurrence = fetched.Occurrence;
         var media = fetched.Media;
+        if (!stored)
+        {
+            TryDelete(localPath);
+            entry.AddExtra(vector, occurrence.Key);
+            log($"    embedding {embedMs:0} ms (só no embedding, não guardada)");
+            return true;
+        }
+
         entry.Embeddings.Add(vector);
         entry.References.Add(new ReferenceImageInfo
         {
@@ -506,6 +542,11 @@ public sealed class AppPackBuilder
 
         log($"    embedding {embedMs:0} ms");
         return true;
+    }
+
+    static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { /* temporário: apagado na limpeza da pasta de trabalho */ }
     }
 
     // Hash de cada imagem que a espécie já tem, para não aceitar a mesma foto de novo com outra URL.

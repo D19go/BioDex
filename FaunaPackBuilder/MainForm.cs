@@ -69,7 +69,7 @@ public sealed class MainForm : Form
 
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
         AddNumeric(options, "Espécies:", maxSpecies, 1, 500, 50, 65);
-        AddNumeric(options, "Imagens/espécie:", imagesPerSpecies, 1, 5, 2, 65);
+        AddNumeric(options, "Imagens/espécie (só 5 ficam salvas):", imagesPerSpecies, 1, PackLimits.MaxImagesPerSpecies, 2, 65);
         AddNumeric(options, "Páginas GBIF:", searchPages, 1, 30, 10, 55);
         allowBySa.Text = "Aceitar CC BY-SA";
         allowBySa.AutoSize = true;
@@ -440,7 +440,7 @@ public sealed class MainForm : Form
             foreach (var media in occurrence.Media)
             {
                 ct.ThrowIfCancellationRequested();
-                if (result.References.Count >= requestedImages) break;
+                if (result.SampleCount >= requestedImages) break;
                 if (!IsAllowedLicense(media.License)) continue;
                 if (string.IsNullOrWhiteSpace(media.Identifier)) continue;
                 if (!usedMedia.Add(media.Identifier)) continue;
@@ -469,13 +469,21 @@ public sealed class MainForm : Form
                     var hash = Convert.ToHexString(SHA256.HashData(thumbnail));
                     if (!usedHashes.Add(hash)) continue;
 
-                    var index = result.References.Count + 1;
-                    var localPath = Path.Combine(folder, $"{index}.jpg");
-                    await File.WriteAllBytesAsync(localPath, thumbnail, ct);
-
                     var vector = await Task.Run(() => engine.Encode(thumbnail), ct);
                     if (vector.Length != 512)
                         throw new InvalidOperationException($"Embedding inesperado: {vector.Length} dimensões.");
+
+                    // Além das fotos guardadas, só o vetor entra no embedding; o arquivo nem é gravado.
+                    if (result.References.Count >= PackLimits.MaxStoredImagesPerSpecies)
+                    {
+                        result.AddExtra(vector, occurrence.Key);
+                        Log($"  imagem {result.SampleCount}/{requestedImages}: só no embedding (GBIF {occurrence.Key})");
+                        continue;
+                    }
+
+                    var index = result.References.Count + 1;
+                    var localPath = Path.Combine(folder, $"{index}.jpg");
+                    await File.WriteAllBytesAsync(localPath, thumbnail, ct);
 
                     result.Embeddings.Add(vector);
                     result.References.Add(new ReferenceImageInfo
@@ -491,7 +499,7 @@ public sealed class MainForm : Form
                         Dataset = occurrence.DatasetName
                     });
 
-                    Log($"  imagem {index}/{requestedImages}: GBIF {occurrence.Key}, licença {media.License}");
+                    Log($"  imagem {result.SampleCount}/{requestedImages}: GBIF {occurrence.Key}, licença {media.License}");
                 }
                 catch (Exception ex)
                 {
@@ -499,10 +507,10 @@ public sealed class MainForm : Form
                 }
             }
 
-            if (result.References.Count >= requestedImages) break;
+            if (result.SampleCount >= requestedImages) break;
         }
 
-        return result.References.Count == requestedImages ? result : null;
+        return result.SampleCount == requestedImages ? result : null;
     }
 
     bool IsAllowedLicense(string? license) => GbifLicense.IsAllowed(license, allowBySa.Checked);

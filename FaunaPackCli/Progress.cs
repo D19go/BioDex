@@ -19,4 +19,9 @@ public sealed class SpeciesRecord
     public SpeciesInput Species { get; set; } = new();
     public List<ReferenceImageInfo> References { get; set; } = new();
     public List<string> Embeddings { get; set; } = new();
+
+    // Fotos usadas só no embedding (sem arquivo no pack): quantidade, soma dos vetores (base64) e registros do GBIF.
+    public int ExtraSamples { get; set; }
+    public string? ExtraSum { get; set; }
+    public List<long> ExtraGbifIds { get; set; } = new();
 }

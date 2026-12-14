@@ -164,11 +164,40 @@ public sealed class ReferenceImageInfo
     public string? Dataset { get; set; }
 }
 
+// Limites de imagens por espécie. Duas coisas diferentes:
+// - guardadas: as fotos que vão dentro do pack e ficam no armazenamento do aparelho;
+// - usadas no embedding: quantas fotos entram no cálculo do vetor da espécie (as além das guardadas são
+//   processadas e descartadas, só o vetor delas fica somado ao pack).
+public static class PackLimits
+{
+    public const int MaxStoredImagesPerSpecies = 5;
+    public const int MaxImagesPerSpecies = 50;
+}
+
 public sealed class PackSpecies
 {
     public SpeciesInput Species { get; set; } = new();
     public List<ReferenceImageInfo> References { get; set; } = new();
     public List<float[]> Embeddings { get; set; } = new();
+
+    // Fotos usadas só no embedding, sem arquivo no pack. ExtraSum é a soma dos vetores delas (cada um normalizado).
+    // ExtraGbifIds lista os registros do GBIF dessas fotos, para uma ampliação futura não repetir a mesma foto.
+    public int ExtraSamples { get; set; }
+    public float[]? ExtraSum { get; set; }
+    public List<long> ExtraGbifIds { get; set; } = new();
+
+    // Todas as fotos que contam para o embedding da espécie (guardadas + só embedding).
+    public int SampleCount => References.Count + ExtraSamples;
+
+    public void AddExtra(float[] vector, long gbifId)
+    {
+        ExtraSum ??= new float[vector.Length];
+        for (var i = 0; i < vector.Length && i < ExtraSum.Length; i++)
+            ExtraSum[i] += vector[i];
+
+        ExtraSamples++;
+        ExtraGbifIds.Add(gbifId);
+    }
 }
 
 public sealed class PackManifest

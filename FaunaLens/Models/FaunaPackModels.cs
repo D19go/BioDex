@@ -21,6 +21,10 @@ public sealed class FaunaPackSpeciesEntry
 {
     public Species Species { get; set; } = new();
     public List<FaunaPackReference> References { get; set; } = new();
+
+    // Formato 3: fotos usadas só no cálculo do embedding, sem arquivo no pack (o vetor somado delas fica no embeddings.bin).
+    public int ExtraSamples { get; set; }
+    public List<long>? ExtraGbifIds { get; set; }
 }
 
 public sealed class FaunaPackReference
@@ -35,6 +39,9 @@ public sealed class FaunaPackReference
     public string? RightsHolder { get; set; }
     public string? Dataset { get; set; }
 }
+
+// Vetores de uma espécie: um por foto guardada (normalizados) e a soma dos vetores das fotos usadas só no embedding.
+public sealed record FaunaPackSpeciesVectors(List<float[]> Stored, float[]? ExtraSum, int ExtraSamples);
 
 public sealed record FaunaPackData(
     FaunaPackManifest Manifest,

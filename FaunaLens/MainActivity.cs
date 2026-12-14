@@ -952,7 +952,7 @@ public sealed class MainActivity : Activity
             if (result.RemovedImages > 0)
             {
                 var megabytes = result.FreedBytes / (1024.0 * 1024.0);
-                ShowResultText($"Packs reduzidos para {PackGrowthPolicy.MaxImagesPerSpecies} imagens por animal: {result.RemovedImages} imagens removidas, {megabytes:0} MB liberados.");
+                ShowResultText($"Packs reduzidos para {PackGrowthPolicy.MaxStoredImagesPerSpecies} imagens por animal: {result.RemovedImages} imagens removidas, {megabytes:0} MB liberados.");
             }
         }
         catch
@@ -1279,7 +1279,7 @@ public sealed class MainActivity : Activity
             PackName = $"Animais - {region}",
             StateProvince = region,
             MaxSpecies = 50,
-            ImagesPerSpecies = PackGrowthPolicy.MaxImagesPerSpecies
+            ImagesPerSpecies = PackGrowthPolicy.MaxStoredImagesPerSpecies
         }.Normalized());
         result!.Text = $"Mudança de região detectada: criando um FaunaPack de {region} em segundo plano. Acompanhe pela notificação.";
     }
