@@ -4,8 +4,9 @@
     <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
     <OutputType>Exe</OutputType>
     <RootNamespace>FaunaLens</RootNamespace>
-    <ApplicationId>com.dsc.faunalens</ApplicationId>
-    <ApplicationTitle>Biodex</ApplicationTitle>
+    <!-- Versão completa (feed, ranking, download do BioCLIP): pacote próprio, para conviver com o app enxuto da main. -->
+    <ApplicationId>com.dsc.faunalens.completa</ApplicationId>
+    <ApplicationTitle>Biodex Completo</ApplicationTitle>
     <ApplicationDisplayVersion>0.6.4</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <Nullable>enable</Nullable>

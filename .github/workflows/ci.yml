@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, "fix/**", "feature/**", "testes*"]
+    branches: [main, versao-completa, "fix/**", "feature/**", "testes*"]
   pull_request:
   workflow_dispatch:
 
@@ -111,6 +111,7 @@ jobs:
             NAME="BioDex-clone${{ matrix.clone }}.apk"
           else
             NAME="BioDex-debug.apk"
+            if [ "$GITHUB_REF_NAME" = "versao-completa" ]; then NAME="BioDex-completo.apk"; fi
           fi
           echo "$APK -> $NAME"
           cp "$APK" "out/$NAME"
@@ -187,7 +188,10 @@ jobs:
           done
           # Main publica "ultima-versao" (APK principal). Branches testes* publicam "testes-ultima" (clones),
           # para não apagar o APK principal.
-          if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=ultima-versao; else TAG=testes-ultima; fi
+          # versao-completa publica o app completo (pacote com.dsc.faunalens.completa) em "ultima-versao-completa".
+          if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=ultima-versao
+          elif [ "$GITHUB_REF_NAME" = "versao-completa" ]; then TAG=ultima-versao-completa
+          else TAG=testes-ultima; fi
           gh release delete "$TAG" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
           gh release create "$TAG" apk/*.apk \
             --repo "$GITHUB_REPOSITORY" \
