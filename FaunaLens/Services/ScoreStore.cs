@@ -22,7 +22,7 @@ public sealed record ScoreOutcome(
 }
 
 // Pontuação deste app, conforme o documento "Sistema de Pontuação" (versão 1.1).
-// Espécies ameaçadas são registradas, mas não pontuam. Cada instalação grava a própria pontuação no placar compartilhado.
+// Espécies ameaçadas são registradas, mas não pontuam. A pontuação fica só neste aparelho.
 public sealed class ScoreStore
 {
     const string PreferencesName = "faunalens_ranking";
@@ -82,12 +82,7 @@ public sealed class ScoreStore
         {
             // Sem preferências, o nome volta ao padrão na próxima abertura.
         }
-
-        Sync();
     }
-
-    // Garante que esta instalação aparece no placar compartilhado, mesmo sem pontos ainda.
-    public static void Sync() => SharedScoreboard.Publish(PackageId, DisplayName, TotalPoints);
 
     public ScoreOutcome Record(Species species)
     {
@@ -153,7 +148,6 @@ public sealed class ScoreStore
                 .PutString(HabitatsKey, string.Join("\n", explored))!
                 .Apply();
 
-            SharedScoreboard.Publish(PackageId, DisplayName, total);
             return new ScoreOutcome(key, risk, awarded, previous, total, firstBonus, collector, explorer, group, newHabitats);
         }
         catch

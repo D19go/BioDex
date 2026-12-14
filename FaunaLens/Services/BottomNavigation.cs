@@ -10,8 +10,7 @@ using FaunaLens;
 namespace FaunaLens.Services;
 
 // Rodapé de navegação das telas principais: só uma borda verde em cima, sem laterais.
-// Ícones: casinha (início), + (nova publicação), lupa (identificação) e avião (chats, versão futura).
-// A tela de publicação e as visualizações em tela cheia não usam este rodapé.
+// Ícones: casinha (início) e lupa (identificação). As visualizações em tela cheia não usam este rodapé.
 public static class BottomNavigation
 {
     static readonly Color Green = Color.Rgb(32, 230, 0);
@@ -59,8 +58,6 @@ public static class BottomNavigation
             else
                 GoHome(activity);
         });
-        Add("+", "Nova publicação", () =>
-            activity.StartActivity(new Intent(activity, typeof(PostComposerActivity))));
         Add("🔍", "Identificação", () =>
         {
             if (onIdentify is not null)
@@ -73,8 +70,6 @@ public static class BottomNavigation
             MainActivity.OpenIdentifyOnResume = true;
             GoHome(activity);
         });
-        Add("➤", "Chats", () =>
-            Android.Widget.Toast.MakeText(activity, "Chats entram em uma versão futura.", ToastLength.Short)?.Show());
 
         return footer;
     }

@@ -20,7 +20,6 @@ public sealed class MainActivity : Activity
 {
     const int CameraRequest = 4101;
     const int PermissionRequest = 4102;
-    const int ModelRequest = 4103;
     const int GalleryRequest = 4104;
     const int PackRequest = 4105;
     const int NotificationPermissionRequest = 4106;
@@ -34,20 +33,13 @@ public sealed class MainActivity : Activity
     TextView? alternatives;
     MirroredStatus? status;
     TextView? identifyStatus;
-    TextView? drawerStatus;
     Button? pointsChip;
-    Button? postFromIdentifyButton;
-    string? identifiedPhotoPath;
-    int lastAwardedPoints;
     LinearLayout? scoreTable;
     LinearLayout? identifyOverlay;
     LinearLayout? drawerPanel;
-    LinearLayout? feedLayout;
     View? drawerScrim;
     TextView? result;
     Button? identifyButton;
-    Button? downloadModelButton;
-    EditText? endpointInput;
     Uri? pendingUri;
     string? pendingPath;
 
@@ -61,11 +53,6 @@ public sealed class MainActivity : Activity
     bool storageMigrated;
     // Cada identificação mostra suas imagens de referência; resultado de uma identificação antiga é descartado.
     int matchImagesRequest;
-    // Feed: as imagens das publicações carregam em segundo plano e são liberadas quando o feed é refeito.
-    readonly List<Bitmap> feedBitmaps = new();
-    readonly List<(ImageView View, string Path, int MaxSide)> feedJobs = new();
-    string? feedSignature;
-    int feedGeneration;
 
     readonly SpeciesCatalog catalog = new();
     readonly FaunaPackManager packManager = new();
@@ -73,7 +60,6 @@ public sealed class MainActivity : Activity
     IReadOnlyList<FaunaPackData> installedPacks = Array.Empty<FaunaPackData>();
     Handler? uiHandler;
     Bitmap? previewBitmap;
-    bool pollingDownload;
     bool engineLoading;
     bool engineLoadFailed;
     bool startupFinished;
@@ -164,10 +150,8 @@ public sealed class MainActivity : Activity
 
         status!.Text = "Carregando catálogo de espécies...";
         await LoadCatalogOrInstalledPackAsync();
-        RecoverBackgroundDownload();
         await EnsureBundledModelAsync();
         await InitializeEngineAsync();
-        StartDownloadPolling();
         startupFinished = true;
         _ = CheckRegionPacksAsync();
     }
@@ -176,16 +160,13 @@ public sealed class MainActivity : Activity
     {
         base.OnResume();
         RefreshPoints();
-        RefreshFeed();
 
-        // A tela de publicação pede para abrir a identificação ao sair.
+        // Outras telas pedem para abrir a identificação ao voltar (rodapé de navegação).
         if (OpenIdentifyOnResume)
         {
             OpenIdentifyOnResume = false;
             SetIdentifyOpen(true);
         }
-        RefreshDownloadState();
-        StartDownloadPolling();
         CheckPackBuildResult();
 
         // Antes do fim da inicialização, quem carrega o pack e verifica a região é a própria inicialização.
@@ -193,54 +174,6 @@ public sealed class MainActivity : Activity
         {
             _ = SyncActivePackAsync();
             _ = CheckRegionPacksAsync();
-        }
-    }
-
-    protected override void OnPause()
-    {
-        base.OnPause();
-        pollingDownload = false;
-    }
-
-    // Consulta o estado gravado pelo serviço de download enquanto a tela está aberta,
-    // para mostrar o progresso e carregar o modelo assim que ele terminar de baixar.
-    void StartDownloadPolling()
-    {
-        if (pollingDownload)
-            return;
-
-        pollingDownload = true;
-        uiHandler?.PostDelayed(PollDownload, 1000);
-    }
-
-    void PollDownload()
-    {
-        if (!pollingDownload)
-            return;
-
-        RefreshDownloadState();
-
-        var state = BioClipDownloadState.Load();
-        if (state.Status is "downloading" or "resuming")
-            uiHandler?.PostDelayed(PollDownload, 1000);
-        else
-            pollingDownload = false;
-    }
-
-    void RecoverBackgroundDownload()
-    {
-        try
-        {
-            if (File.Exists(FileSystem.ModelPath))
-                return;
-
-            var state = BioClipDownloadState.Load();
-            if (File.Exists(FileSystem.ModelTempPath) || state.Status is "downloading" or "resuming" or "paused" or "interrupted")
-                StartBioClipDownloadService();
-        }
-        catch
-        {
-            // A falha de recuperação não impede o aplicativo de abrir.
         }
     }
 
@@ -272,40 +205,7 @@ public sealed class MainActivity : Activity
             engineLoading = false;
         }
 
-        RefreshDownloadState();
         UpdateEngineStatus();
-    }
-
-    void RefreshDownloadState()
-    {
-        var state = BioClipDownloadState.Load();
-        if (state.Status is "downloading" or "resuming")
-        {
-            downloadModelButton!.Enabled = false;
-            status!.Text = state.TotalBytes > 0
-                ? $"Baixando BioCLIP offline... {state.Percent}%"
-                : "Conectando ao servidor de download... pode levar alguns segundos.";
-            return;
-        }
-
-        downloadModelButton!.Enabled = true;
-
-        // O download terminou em segundo plano: carrega o modelo sem exigir reiniciar o app.
-        if (engine?.IsReady != true && !engineLoading && !engineLoadFailed && File.Exists(FileSystem.ModelPath)
-            && !PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
-        {
-            _ = InitializeEngineAsync();
-            return;
-        }
-
-        if (state.Status == "paused" || state.Status == "interrupted")
-        {
-            status!.Text = File.Exists(FileSystem.ModelTempPath)
-                ? $"Download do BioCLIP interrompido em {state.Percent}%. Toque para retomar."
-                : "Download do BioCLIP interrompido. Toque para tentar novamente.";
-            if (!string.IsNullOrWhiteSpace(state.Error))
-                result!.Text = state.Error;
-        }
     }
 
     void RequestNotificationPermissionIfNeeded()
@@ -322,7 +222,7 @@ public sealed class MainActivity : Activity
     {
         var frame = new FrameLayout(this);
 
-        // Tela principal (HUD): cabeçalho de ponta a ponta (avatar, logo e pontuação) e feed de exemplo.
+        // Tela principal (HUD): cabeçalho de ponta a ponta (avatar, logo e pontuação) e convite para identificar.
         var page = new LinearLayout(this) { Orientation = Orientation.Vertical };
         ApplyHudBackground(page);
         page.SetOnApplyWindowInsetsListener(new SystemBarInsetsListener(0, 0));
@@ -346,26 +246,37 @@ public sealed class MainActivity : Activity
         logo.SetScaleType(ImageView.ScaleType.FitCenter);
         header.AddView(logo, new LinearLayout.LayoutParams(0, Dp(56), 1f));
 
-        // Painel de usuário e pontuação: abre o ranking.
+        // Painel de usuário e pontuação: só mostra o total (não abre nenhuma tela).
         pointsChip = new Button(this) { TextSize = 13 };
         pointsChip.SetAllCaps(false);
         pointsChip.SetTextColor(HudText);
         pointsChip.Background = Rounded(HudCard, 14, HudGreen, 2);
-        pointsChip.Click += (_, _) => StartActivity(new Intent(this, typeof(RankingActivity)));
         header.AddView(pointsChip, new LinearLayout.LayoutParams(-2, -2));
         page.AddView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        // Linha verde luminosa separando o cabeçalho do feed.
+        // Linha verde luminosa separando o cabeçalho do conteúdo.
         var headerLine = new View(this);
         headerLine.SetBackgroundColor(HudGreen);
         page.AddView(headerLine, new LinearLayout.LayoutParams(-1, Dp(2)));
 
-        var feedScroll = new ScrollView(this);
-        feedLayout = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        feedLayout.SetPadding(Dp(16), Dp(16), Dp(16), Dp(120));
-        RefreshFeed();
-        feedScroll.AddView(feedLayout);
-        page.AddView(feedScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        // Sem feed: a tela inicial só convida a identificar um animal.
+        var home = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        home.SetGravity(GravityFlags.Center);
+        home.SetPadding(Dp(24), Dp(24), Dp(24), Dp(120));
+        var homeTitle = new TextView(this) { Text = "Identifique um animal", TextSize = 22, Gravity = GravityFlags.Center };
+        homeTitle.SetTypeface(null, TypefaceStyle.Bold);
+        homeTitle.SetTextColor(HudText);
+        home.AddView(homeTitle, new LinearLayout.LayoutParams(-1, -2));
+        var homeHint = new TextView(this)
+        {
+            Text = "Toque na lupa abaixo para tirar uma foto ou escolher da galeria. Pelo menu (toque na sua inicial) você importa, gerencia e cria FaunaPacks.",
+            TextSize = 15,
+            Gravity = GravityFlags.Center
+        };
+        homeHint.SetTextColor(HudMuted);
+        homeHint.SetPadding(0, Dp(12), 0, 0);
+        home.AddView(homeHint, new LinearLayout.LayoutParams(-1, -2));
+        page.AddView(home, new LinearLayout.LayoutParams(-1, 0, 1f));
         frame.AddView(page, new FrameLayout.LayoutParams(-1, -1));
 
         // Painel da lupa: foto, identificação e resultados.
@@ -425,26 +336,13 @@ public sealed class MainActivity : Activity
         alternatives.SetPadding(0, 12, 0, 0);
         identifyContent.AddView(alternatives);
 
-        // Aparece depois de uma identificação: leva a foto e a pontuação para a tela de publicação.
-        postFromIdentifyButton = new Button(this) { Text = "📝 Postar esta foto" };
-        postFromIdentifyButton.SetAllCaps(false);
-        postFromIdentifyButton.Visibility = ViewStates.Gone;
-        postFromIdentifyButton.Click += (_, _) =>
-        {
-            var intent = new Intent(this, typeof(PostComposerActivity));
-            if (!string.IsNullOrWhiteSpace(identifiedPhotoPath))
-                intent.PutExtra(PostComposerActivity.ExtraPhotoPath, identifiedPhotoPath);
-            intent.PutExtra(PostComposerActivity.ExtraPoints, lastAwardedPoints);
-            StartActivity(intent);
-        };
-        identifyContent.AddView(postFromIdentifyButton, new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(12) });
         frame.AddView(identifyOverlay, new FrameLayout.LayoutParams(-1, -1));
 
         // Rodapé de navegação (casinha, +, lupa, avião): fica sobre a tela inicial e o painel de identificação.
         frame.AddView(BottomNavigation.Create(this, () => SetIdentifyOpen(true), CloseHomePanels),
             new FrameLayout.LayoutParams(-1, -2, GravityFlags.Bottom));
 
-        // Painel lateral (ao tocar no avatar): tema, packs e modelo offline.
+        // Painel lateral (ao tocar no avatar): tema, fotos guardadas e packs.
         drawerScrim = new View(this) { Visibility = ViewStates.Gone };
         drawerScrim.SetBackgroundColor(Color.Argb(110, 0, 0, 0));
         drawerScrim.Click += (_, _) => CloseDrawer();
@@ -505,28 +403,7 @@ public sealed class MainActivity : Activity
         createPackButton.Click += (_, _) => StartPackBuilder();
         drawerContent.AddView(createPackButton);
 
-        AddSection(drawerContent, "BioCLIP offline");
-        downloadModelButton = new Button(this) { Text = "Baixar BioCLIP offline" };
-        downloadModelButton.Click += async (_, _) => await DownloadModelAsync();
-        drawerContent.AddView(downloadModelButton);
-
-        var importModelButton = new Button(this) { Text = "Importar BioCLIP ONNX" };
-        importModelButton.Click += (_, _) => PickModel();
-        drawerContent.AddView(importModelButton);
-
-        endpointInput = new EditText(this)
-        {
-            Hint = "Servidor BioCLIP 2 opcional (ex.: https://servidor)"
-        };
-        endpointInput.Text = GetPreferences(FileCreationMode.Private)?.GetString("remote_endpoint", "") ?? "";
-        drawerContent.AddView(endpointInput);
-
-        drawerStatus = new TextView(this) { TextSize = 13 };
-        drawerStatus.SetPadding(0, 12, 0, 4);
-        drawerContent.AddView(drawerStatus);
-
-        // Mensagens de status aparecem no painel lateral e no de identificação.
-        status = new MirroredStatus(identifyStatus, drawerStatus);
+        status = new MirroredStatus(identifyStatus);
 
         frame.AddView(drawerPanel, new FrameLayout.LayoutParams(
             Math.Min(Dp(340), (int)(Resources!.DisplayMetrics!.WidthPixels * 0.85f)),
@@ -579,295 +456,7 @@ public sealed class MainActivity : Activity
         Android.Widget.Toast.MakeText(this, text, ToastLength.Short)?.Show();
     }
 
-    // Publicações do usuário (mais recentes primeiro), seguidas dos exemplos.
-    void RefreshFeed()
-    {
-        if (feedLayout is null)
-            return;
-
-        // Esta rotina roda a cada volta à tela. Sem publicações novas, o feed que já está na tela continua valendo:
-        // refazê-lo decodificava todas as fotos de novo na thread de interface.
-        var signature = PostStore.Signature(this);
-        if (feedLayout.ChildCount > 0 && signature == feedSignature)
-            return;
-
-        feedSignature = signature;
-        feedLayout.RemoveAllViews();
-        ReleaseFeedBitmaps();
-        feedJobs.Clear();
-
-        foreach (var post in PostStore.Load(this))
-            feedLayout.AddView(BuildUserPostCard(post), new LinearLayout.LayoutParams(-1, -2) { BottomMargin = Dp(16) });
-
-        AddSamplePosts(feedLayout);
-        _ = LoadFeedImagesAsync(++feedGeneration, feedJobs.ToList());
-        feedJobs.Clear();
-    }
-
-    void ReleaseFeedBitmaps()
-    {
-        foreach (var bitmap in feedBitmaps)
-        {
-            bitmap.Recycle();
-            bitmap.Dispose();
-        }
-
-        feedBitmaps.Clear();
-    }
-
-    // Decodifica as fotos do feed uma por vez, fora da thread de interface, no tamanho que a célula ocupa.
-    async Task LoadFeedImagesAsync(int generation, List<(ImageView View, string Path, int MaxSide)> jobs)
-    {
-        foreach (var job in jobs)
-        {
-            if (generation != feedGeneration)
-                return;
-
-            var bitmap = await Task.Run(() =>
-            {
-                try
-                {
-                    return ImageLoader.Load(job.Path, job.MaxSide);
-                }
-                catch
-                {
-                    return null;
-                }
-            });
-
-            if (bitmap is null)
-                continue;
-
-            // O feed foi refeito (ou a tela fechou) enquanto a foto carregava.
-            if (generation != feedGeneration)
-            {
-                bitmap.Recycle();
-                bitmap.Dispose();
-                return;
-            }
-
-            feedBitmaps.Add(bitmap);
-            job.View.SetImageBitmap(bitmap);
-        }
-    }
-
-    View BuildUserPostCard(SavedPost post)
-    {
-        var card = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        card.SetPadding(Dp(14), Dp(14), Dp(14), Dp(14));
-        card.Background = Rounded(HudCard, 16, HudGreen, 2);
-
-        var top = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        top.SetGravity(GravityFlags.CenterVertical);
-
-        var initial = string.IsNullOrWhiteSpace(post.Author) ? "?" : post.Author.Substring(0, 1).ToUpperInvariant();
-        var avatar = new TextView(this) { Text = initial, TextSize = 16 };
-        avatar.Gravity = GravityFlags.Center;
-        avatar.SetTextColor(Color.White);
-        avatar.Background = Circle(Color.Rgb(40, 110, 40), HudGreen, 2);
-        top.AddView(avatar, new LinearLayout.LayoutParams(Dp(46), Dp(46)));
-
-        var name = new TextView(this) { Text = post.Author, TextSize = 16 };
-        name.SetTypeface(null, TypefaceStyle.Bold);
-        name.SetTextColor(HudText);
-        name.SetPadding(Dp(12), 0, 0, 0);
-        top.AddView(name, new LinearLayout.LayoutParams(0, -2, 1f));
-        card.AddView(top);
-
-        if (!string.IsNullOrWhiteSpace(post.Caption))
-        {
-            var caption = new TextView(this) { Text = post.Caption, TextSize = 15 };
-            caption.SetTextColor(HudText);
-            caption.SetPadding(0, Dp(10), 0, 0);
-            card.AddView(caption);
-        }
-
-        // Ordem: legenda, pontos da identificação, fotos.
-        if (post.IdentificationPoints > 0)
-        {
-            var points = new TextView(this) { Text = $"🏆 +{post.IdentificationPoints} pontos da identificação", TextSize = 13 };
-            points.SetTextColor(HudGreen);
-            points.SetPadding(0, Dp(8), 0, 0);
-            card.AddView(points);
-        }
-
-        if (post.ImagePaths.Count > 0)
-            card.AddView(BuildPostMedia(post.ImagePaths), new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(12) });
-
-        return card;
-    }
-
-    // Mídia da publicação no feed, no estilo de X, Instagram e Threads.
-    // Uma foto ocupa a largura inteira, com altura máxima de 4:5 (retrato). Várias fotos formam uma grade:
-    // 2 lado a lado; 3 com uma grande à esquerda; 4 em grade 2x2. Com mais de 4, a última mostra "+N".
-    // A largura é a da área útil do card: tela menos as margens do feed (16 dp) e do card (14 dp).
-    View BuildPostMedia(IReadOnlyList<string> paths)
-    {
-        var width = Resources!.DisplayMetrics!.WidthPixels - Dp(60);
-        var gap = Dp(3);
-        var half = (width - gap) / 2;
-
-        if (paths.Count == 1)
-        {
-            // Só o cabeçalho da imagem é lido aqui, para reservar a altura; os pixels carregam depois.
-            var size = ReadImageSize(paths[0]);
-            var height = size.Width == 0
-                ? width
-                : Math.Min((int)(width * (double)size.Height / size.Width), width * 5 / 4);
-            height = Math.Max(height, Dp(120));
-            var wrapper = new LinearLayout(this) { Orientation = Orientation.Vertical };
-            wrapper.AddView(MediaCell(paths[0], width, width, height, paths, 0), new LinearLayout.LayoutParams(width, height));
-            return wrapper;
-        }
-
-        var overflow = paths.Count > 4 ? paths.Count - 4 : 0;
-        var shown = paths.Take(4).ToList();
-
-        if (paths.Count == 2)
-        {
-            var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-            row.AddView(MediaCell(shown[0], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap });
-            row.AddView(MediaCell(shown[1], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half));
-            return row;
-        }
-
-        if (paths.Count == 3)
-        {
-            var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-            row.AddView(MediaCell(shown[0], half, half, half * 2 + gap, paths, 0), new LinearLayout.LayoutParams(half, half * 2 + gap) { RightMargin = gap });
-            var column = new LinearLayout(this) { Orientation = Orientation.Vertical };
-            column.AddView(MediaCell(shown[1], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { BottomMargin = gap });
-            column.AddView(MediaCell(shown[2], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half));
-            row.AddView(column, new LinearLayout.LayoutParams(half, half * 2 + gap));
-            return row;
-        }
-
-        var grid = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        var top = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        top.AddView(MediaCell(shown[0], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap, BottomMargin = gap });
-        top.AddView(MediaCell(shown[1], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { BottomMargin = gap });
-        grid.AddView(top);
-        var bottom = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        bottom.AddView(MediaCell(shown[2], half, half, half, paths, 0), new LinearLayout.LayoutParams(half, half) { RightMargin = gap });
-        bottom.AddView(MediaCell(shown[3], half, half, half, paths, overflow), new LinearLayout.LayoutParams(half, half));
-        grid.AddView(bottom);
-        return grid;
-    }
-
-    static (int Width, int Height) ReadImageSize(string path)
-    {
-        try
-        {
-            return ImageLoader.ReadSize(path);
-        }
-        catch
-        {
-            return (0, 0);
-        }
-    }
-
-    // Uma célula da grade: a foto recortada para preencher a área; toque abre a publicação.
-    // overflow > 0 mostra "+N" sobre a foto (fotos que não cabem na grade).
-    View MediaCell(string? imagePath, int maxSide, int width, int height, IReadOnlyList<string> all, int overflow)
-    {
-        var frame = new FrameLayout(this);
-        frame.SetBackgroundColor(Color.Rgb(30, 30, 30));
-
-        var image = new ImageView(this);
-        image.SetScaleType(ImageView.ScaleType.CenterCrop);
-        // A imagem é carregada em segundo plano (LoadFeedImagesAsync) no tamanho da célula.
-        if (imagePath is not null)
-            feedJobs.Add((image, imagePath, maxSide));
-        frame.AddView(image, new FrameLayout.LayoutParams(-1, -1));
-
-        if (overflow > 0)
-        {
-            var more = new TextView(this) { Text = $"+{overflow}", TextSize = 26 };
-            more.Gravity = GravityFlags.Center;
-            more.SetTextColor(Color.White);
-            more.SetTypeface(null, TypefaceStyle.Bold);
-            more.SetBackgroundColor(Color.Argb(140, 0, 0, 0));
-            frame.AddView(more, new FrameLayout.LayoutParams(-1, -1));
-        }
-
-        frame.Click += (_, _) => OpenPost(all);
-        return frame;
-    }
-
-    // Abre a publicação em tela cheia, com as fotos lado a lado.
-    void OpenPost(IReadOnlyList<string> paths)
-    {
-        var intent = new Intent(this, typeof(PostViewerActivity));
-        intent.PutStringArrayListExtra(PostViewerActivity.ExtraPaths, paths.ToList());
-        StartActivity(intent);
-    }
-
-    // Publicações de exemplo, só para visualizar o feed. Nomes e imagens são fictícios.
-    void AddSamplePosts(LinearLayout feed)
-    {
-        var samples = new (string Name, int Points, Color Tint)[]
-        {
-            ("MiauPlayer", 25, Color.Rgb(120, 90, 60)),
-            ("DogMaster", 25, Color.Rgb(200, 160, 90)),
-            ("PetLover", 25, Color.Rgb(40, 40, 40))
-        };
-
-        foreach (var sample in samples)
-            feed.AddView(BuildPostCard(sample.Name, sample.Points, sample.Tint),
-                new LinearLayout.LayoutParams(-1, -2) { BottomMargin = Dp(16) });
-    }
-
-    View BuildPostCard(string name, int points, Color tint)
-    {
-        var card = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        card.SetPadding(Dp(14), Dp(14), Dp(14), Dp(14));
-        card.Background = Rounded(HudCard, 16, HudGreen, 2);
-
-        var top = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        top.SetGravity(GravityFlags.CenterVertical);
-
-        var avatar = new TextView(this) { Text = name.Substring(0, 1), TextSize = 16 };
-        avatar.Gravity = GravityFlags.Center;
-        avatar.SetTextColor(Color.White);
-        avatar.Background = Circle(tint, HudGreen, 2);
-        top.AddView(avatar, new LinearLayout.LayoutParams(Dp(46), Dp(46)));
-
-        var texts = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        texts.SetPadding(Dp(12), 0, 0, 0);
-
-        var nameView = new TextView(this) { Text = name, TextSize = 16 };
-        nameView.SetTypeface(null, TypefaceStyle.Bold);
-        nameView.SetTextColor(HudText);
-        texts.AddView(nameView);
-
-        var description = new TextView(this) { Text = "Adicione uma descrição…", TextSize = 13 };
-        description.SetTextColor(HudMuted);
-        texts.AddView(description);
-
-        var reward = new TextView(this) { Text = $"🏆 + {points}", TextSize = 13 };
-        reward.SetTextColor(HudGreen);
-        texts.AddView(reward);
-        top.AddView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        var menu = new TextView(this) { Text = "⋮", TextSize = 22 };
-        menu.SetTextColor(HudMuted);
-        menu.Click += (_, _) => Toast("Opções da publicação entram com a rede social.");
-        top.AddView(menu, new LinearLayout.LayoutParams(Dp(32), -2));
-        card.AddView(top);
-
-        // Espaço da imagem (proporção próxima de 16:9). A foto real entra com a rede social.
-        var image = new FrameLayout(this);
-        image.Background = Rounded(tint, 12);
-        var caption = new TextView(this) { Text = "imagem de exemplo", TextSize = 13 };
-        caption.Gravity = GravityFlags.Center;
-        caption.SetTextColor(Color.White);
-        image.AddView(caption, new FrameLayout.LayoutParams(-1, -1));
-        card.AddView(image, new LinearLayout.LayoutParams(-1, Dp(200)) { TopMargin = Dp(12) });
-
-        return card;
-    }
-
-    // Botão de início dentro da tela inicial: fecha a lupa e o painel lateral, deixando o feed à vista.
+    // Botão de início dentro da tela inicial: fecha a lupa e o painel lateral, deixando a tela inicial à vista.
     void CloseHomePanels()
     {
         SetIdentifyOpen(false);
@@ -971,7 +560,7 @@ public sealed class MainActivity : Activity
     {
         var modelStatus = engine?.IsReady == true
             ? "BioCLIP offline pronto."
-            : "BioCLIP offline não instalado. Toque em “Baixar BioCLIP offline”.";
+            : "A IA offline não está disponível neste aparelho. Reinstale o aplicativo.";
 
         var packStatus = installedPacks.Count == 0
             ? "Nenhum FaunaPack ativo. Crie um em “Criar FaunaPack por região” ou importe um .faunapack."
@@ -1018,55 +607,6 @@ public sealed class MainActivity : Activity
 
         if (requestCode == PermissionRequest && grantResults.Length > 0 && grantResults[0] == Permission.Granted)
             TakePhoto();
-    }
-
-    async Task DownloadModelAsync()
-    {
-        if (engine?.IsReady == true)
-        {
-            result!.Text = "BioCLIP offline já está instalado.";
-            return;
-        }
-
-        var state = BioClipDownloadState.Load();
-        if (state.Status is "downloading" or "resuming")
-        {
-            status!.Text = $"O download já está em andamento ({state.Percent}%). Ele continua mesmo se o app for fechado.";
-            return;
-        }
-
-        result!.Text = string.Empty;
-        status!.Text = File.Exists(FileSystem.ModelTempPath)
-            ? "Retomando download do BioCLIP offline..."
-            : "Iniciando download do BioCLIP offline...";
-
-        try
-        {
-            engineLoadFailed = false;
-            RequestNotificationPermissionIfNeeded();
-            StartBioClipDownloadService();
-            downloadModelButton!.Enabled = false;
-            StartDownloadPolling();
-            await Task.Delay(250);
-            RefreshDownloadState();
-        }
-        catch (Exception ex)
-        {
-            downloadModelButton!.Enabled = true;
-            status!.Text = "Não foi possível iniciar o download em segundo plano.";
-            result!.Text = ex.Message;
-        }
-    }
-
-    void StartBioClipDownloadService()
-    {
-        var intent = new Intent(this, typeof(BioClipDownloadForegroundService));
-        intent.SetAction(BioClipDownloadForegroundService.ActionStart);
-
-        if (Build.VERSION.SdkInt >= BuildVersionCodes.O)
-            StartForegroundService(intent);
-        else
-            StartService(intent);
     }
 
     void StartPackBuilder()
@@ -1122,15 +662,6 @@ public sealed class MainActivity : Activity
         UpdateEngineStatus();
     }
 
-    void PickModel()
-    {
-        // Seletor do sistema: não precisa de acesso a todos os arquivos.
-        var intent = new Intent(Intent.ActionOpenDocument);
-        intent.AddCategory(Intent.CategoryOpenable);
-        intent.SetType("application/octet-stream");
-        StartActivityForResult(intent, ModelRequest);
-    }
-
     async Task PickPackAsync()
     {
         var intent = new Intent(Intent.ActionOpenDocument);
@@ -1138,37 +669,6 @@ public sealed class MainActivity : Activity
         intent.SetType("*/*");
         StartActivityForResult(intent, PackRequest);
         await Task.CompletedTask;
-    }
-
-    void InstallModel(Uri uri)
-    {
-        Directory.CreateDirectory(FileSystem.ModelDirectory);
-        var temporaryPath = FileSystem.ModelTempPath;
-
-        try
-        {
-            using var input = ContentResolver!.OpenInputStream(uri)
-                ?? throw new InvalidOperationException("Não foi possível abrir o arquivo selecionado.");
-            using var output = File.Create(temporaryPath);
-            input.CopyTo(output);
-            output.Flush();
-
-            BioClipOnnxEngine.Validate(temporaryPath);
-
-            File.Move(temporaryPath, FileSystem.ModelPath, true);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
-
-        engine?.Dispose();
-        engine = new BioClipOnnxEngine(FileSystem.ModelPath);
-        if (!engine.IsReady)
-            throw new InvalidOperationException("O arquivo selecionado não é um modelo ONNX válido.");
-
-        UpdateEngineStatus();
     }
 
     async Task InstallPackAsync(Uri uri)
@@ -1327,7 +827,7 @@ public sealed class MainActivity : Activity
         identifyButton!.Enabled = true;
         status!.Text = engine?.IsReady == true
             ? $"{sourceText} pronta para identificação offline.\nCatálogo: {catalog.SourceName}."
-            : $"{sourceText} carregada. Baixe o BioCLIP offline para identificar.";
+            : $"{sourceText} carregada, mas a IA offline não está disponível. Reinstale o aplicativo.";
         result!.Text = string.Empty;
         scoreTable?.RemoveAllViews();
     }
@@ -1367,20 +867,6 @@ public sealed class MainActivity : Activity
             var directory = data?.GetStringExtra(PackBuilderActivity.ExtraUpdatePackDirectory);
             if (!string.IsNullOrWhiteSpace(directory))
                 StartPackUpdate(directory);
-            return;
-        }
-
-        if (requestCode == ModelRequest && data?.Data is not null)
-        {
-            try
-            {
-                InstallModel(data.Data);
-                result!.Text = "BioCLIP offline instalado com sucesso.";
-            }
-            catch (Exception ex)
-            {
-                result!.Text = $"Falha ao instalar o modelo: {ex.Message}";
-            }
             return;
         }
 
@@ -1519,7 +1005,6 @@ public sealed class MainActivity : Activity
             return "";
 
         var outcome = new ScoreStore().Record(matches[0].Species);
-        lastAwardedPoints = outcome.Earned;
 
         // A tabela de pontos vai no próprio layout (scoreTable); o texto traz só avisos e critérios.
         BuildScoreTable(outcome);
@@ -1581,7 +1066,7 @@ public sealed class MainActivity : Activity
     {
         if (engine?.IsReady != true || string.IsNullOrWhiteSpace(pendingPath))
         {
-            result!.Text = "Baixe o BioCLIP offline e tire uma foto antes de identificar.";
+            result!.Text = "Tire uma foto (ou escolha da galeria) antes de identificar. Se já fez isso, a IA offline ainda está carregando.";
             return;
         }
 
@@ -1592,48 +1077,17 @@ public sealed class MainActivity : Activity
         }
 
         identifyButton!.Enabled = false;
-        postFromIdentifyButton!.Visibility = ViewStates.Gone;
-        lastAwardedPoints = 0;
         scoreTable?.RemoveAllViews();
         status!.Text = "Analisando foto com BioCLIP offline...";
 
         try
         {
-            var endpoint = endpointInput?.Text?.Trim();
-            var preferences = GetPreferences(FileCreationMode.Private)
-                ?? throw new InvalidOperationException("Não foi possível acessar as preferências do aplicativo.");
-            preferences.Edit()!.PutString("remote_endpoint", endpoint ?? "").Apply();
-
             var imagePath = pendingPath;
             var embedding = await Task.Run(() => engine.EncodeImage(imagePath));
             var matches = catalog.Search(embedding, 5);
             result!.Text = ResultFormatter.Format(matches, includeAlternatives: false) + ScoreNote(matches);
             _ = ShowMatchImagesAsync(matches);
-            identifiedPhotoPath = imagePath;
-            postFromIdentifyButton.Visibility = ViewStates.Visible;
-            status!.Text = "Resultado offline concluído.";
-
-            if (!string.IsNullOrWhiteSpace(endpoint))
-            {
-                try
-                {
-                    status.Text = "Offline concluído. Consultando BioCLIP 2 online...";
-                    var remote = await new RemoteIdentificationClient().IdentifyAsync(endpoint, imagePath);
-                    if (remote is { Count: > 0 })
-                    {
-                        result.Text += "\n\nONLINE — BioCLIP 2\n" + ResultFormatter.Format(remote);
-                        status.Text = "Resultado híbrido concluído.";
-                    }
-                    else
-                    {
-                        status.Text = "Offline concluído; servidor online não retornou candidatos.";
-                    }
-                }
-                catch
-                {
-                    status.Text = "Offline concluído; BioCLIP 2 online indisponível.";
-                }
-            }
+            status!.Text = "Identificação concluída.";
         }
         catch (Exception ex)
         {
@@ -1650,11 +1104,8 @@ public sealed class MainActivity : Activity
 
     protected override void OnDestroy()
     {
-        pollingDownload = false;
-        // Invalida carregamentos em andamento e libera os bitmaps do feed e da identificação.
-        feedGeneration++;
+        // Invalida carregamentos em andamento e libera os bitmaps da identificação.
         matchImagesRequest++;
-        ReleaseFeedBitmaps();
         ReleaseEarlierMatchBitmaps();
         engine?.Dispose();
         engine = null;

@@ -15,6 +15,11 @@ O APK de teste mais recente fica na aba **[Releases](https://github.com/D19go/Bi
 - Na primeira abertura, o app copia o modelo para o armazenamento privado dele (leva alguns segundos).
 - Para criar o catálogo da sua região, use Wi-Fi e deixe o celular carregando (ver [Criar o FaunaPack da região](#criar-o-faunapack-da-região)).
 
+## Duas versões do app
+
+- **`main` (esta, enxuta):** tela de identificação, importação, gerenciamento e criação de FaunaPacks, menu lateral e pontos calculados no aparelho (o ícone de pontos só exibe o total). Pacote `com.dsc.faunalens`, release `ultima-versao`.
+- **Branch [`versao-completa`](https://github.com/D19go/BioDex/tree/versao-completa):** o app completo, com feed, publicações, ranking, download/importação do BioCLIP e servidor BioCLIP 2. Pacote `com.dsc.faunalens.completa`, release `ultima-versao-completa`. As duas podem ficar instaladas juntas.
+
 ## Para quem é
 
 Pessoas curiosas, como trilheiros e entusiastas da natureza, até estudantes e biólogos.
