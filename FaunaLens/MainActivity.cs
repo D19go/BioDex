@@ -25,7 +25,6 @@ public sealed class MainActivity : Activity
     const int NotificationPermissionRequest = 4106;
     const int ManagePacksRequest = 4107;
     const int FirstRunLocationRequest = 4311;
-    public static bool OpenIdentifyOnResume;
     static readonly TimeSpan RegionCheckInterval = TimeSpan.FromMinutes(10);
 
     ImageView? preview;
@@ -34,8 +33,6 @@ public sealed class MainActivity : Activity
     MirroredStatus? status;
     TextView? identifyStatus;
     Button? pointsChip;
-    Button? identifyPointsChip;
-    View? bottomNav;
     LinearLayout? scoreTable;
     LinearLayout? identifyOverlay;
     LinearLayout? drawerPanel;
@@ -163,12 +160,6 @@ public sealed class MainActivity : Activity
         base.OnResume();
         RefreshPoints();
 
-        // Outras telas pedem para abrir a identificação ao voltar (rodapé de navegação).
-        if (OpenIdentifyOnResume)
-        {
-            OpenIdentifyOnResume = false;
-            SetIdentifyOpen(true);
-        }
         CheckPackBuildResult();
 
         // Antes do fim da inicialização, quem carrega o pack e verifica a região é a própria inicialização.
@@ -224,11 +215,6 @@ public sealed class MainActivity : Activity
     {
         var frame = new FrameLayout(this);
 
-        // Tela principal (HUD): cabeçalho de ponta a ponta (avatar, logo e pontuação) e convite para identificar.
-        var page = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        ApplyHudBackground(page);
-        page.SetOnApplyWindowInsetsListener(new SystemBarInsetsListener(0, 0));
-
         LinearLayout BuildHeader(out Button chip)
         {
         var header = new LinearLayout(this) { Orientation = Orientation.Horizontal };
@@ -259,54 +245,22 @@ public sealed class MainActivity : Activity
         return header;
         }
 
-        var homeHeader = BuildHeader(out var homeChip);
-        pointsChip = homeChip;
-        page.AddView(homeHeader, new LinearLayout.LayoutParams(-1, -2));
-
-        // Linha verde luminosa separando o cabeçalho do conteúdo.
-        var headerLine = new View(this);
-        headerLine.SetBackgroundColor(HudGreen);
-        page.AddView(headerLine, new LinearLayout.LayoutParams(-1, Dp(2)));
-
-        // Sem feed: a tela inicial só convida a identificar um animal.
-        var home = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        home.SetGravity(GravityFlags.Center);
-        home.SetPadding(Dp(24), Dp(24), Dp(24), Dp(120));
-        var homeTitle = new TextView(this) { Text = "Identifique um animal", TextSize = 22, Gravity = GravityFlags.Center };
-        homeTitle.SetTypeface(null, TypefaceStyle.Bold);
-        homeTitle.SetTextColor(HudText);
-        home.AddView(homeTitle, new LinearLayout.LayoutParams(-1, -2));
-        var homeHint = new TextView(this)
-        {
-            Text = "Toque na lupa abaixo para tirar uma foto ou escolher da galeria. Pelo menu (toque na sua inicial) você importa, gerencia e cria FaunaPacks.",
-            TextSize = 15,
-            Gravity = GravityFlags.Center
-        };
-        homeHint.SetTextColor(HudMuted);
-        homeHint.SetPadding(0, Dp(12), 0, 0);
-        home.AddView(homeHint, new LinearLayout.LayoutParams(-1, -2));
-        page.AddView(home, new LinearLayout.LayoutParams(-1, 0, 1f));
-        frame.AddView(page, new FrameLayout.LayoutParams(-1, -1));
-
         // Painel da lupa: foto, identificação e resultados.
-        identifyOverlay = new LinearLayout(this) { Orientation = Orientation.Vertical, Visibility = ViewStates.Gone };
+        // Tela única do app (HUD): cabeçalho de ponta a ponta (avatar, logo e pontuação), foto, identificação e resultados.
+        identifyOverlay = new LinearLayout(this) { Orientation = Orientation.Vertical };
         ApplyHudBackground(identifyOverlay);
         identifyOverlay.SetOnApplyWindowInsetsListener(new SystemBarInsetsListener(0, 0));
 
         // O mesmo cabeçalho da tela inicial (avatar, logo e pontos) ocupa o topo do painel; sem rodapé aqui.
-        identifyOverlay.AddView(BuildHeader(out var identifyChip), new LinearLayout.LayoutParams(-1, -2));
-        identifyPointsChip = identifyChip;
+        identifyOverlay.AddView(BuildHeader(out var headerChip), new LinearLayout.LayoutParams(-1, -2));
+        pointsChip = headerChip;
         var identifyLine = new View(this);
         identifyLine.SetBackgroundColor(HudGreen);
         identifyOverlay.AddView(identifyLine, new LinearLayout.LayoutParams(-1, Dp(2)));
 
-        var closeIdentify = new Button(this) { Text = "✕ Fechar" };
-        closeIdentify.Click += (_, _) => SetIdentifyOpen(false);
-        identifyOverlay.AddView(closeIdentify, new LinearLayout.LayoutParams(-2, -2) { LeftMargin = Dp(16), TopMargin = Dp(12) });
-
         var identifyScroll = new ScrollView(this);
         var identifyContent = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        identifyContent.SetPadding(Dp(16), Dp(8), Dp(16), Dp(16));
+        identifyContent.SetPadding(Dp(16), Dp(12), Dp(16), Dp(16));
         identifyScroll.AddView(identifyContent);
         identifyOverlay.AddView(identifyScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
@@ -351,10 +305,6 @@ public sealed class MainActivity : Activity
         identifyContent.AddView(alternatives);
 
         frame.AddView(identifyOverlay, new FrameLayout.LayoutParams(-1, -1));
-
-        // Rodapé de navegação (casinha, +, lupa, avião): fica sobre a tela inicial e o painel de identificação.
-        bottomNav = BottomNavigation.Create(this, () => SetIdentifyOpen(true), CloseHomePanels);
-        frame.AddView(bottomNav, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Bottom));
 
         // Painel lateral (ao tocar no avatar): tema, fotos guardadas e packs.
         drawerScrim = new View(this) { Visibility = ViewStates.Gone };
@@ -440,8 +390,6 @@ public sealed class MainActivity : Activity
     {
         var pointsText = $"🏆 {ScoreStore.DisplayName}\n★ {ScoreStore.TotalPoints:N0} pts";
         pointsChip!.Text = pointsText;
-        if (identifyPointsChip is not null)
-            identifyPointsChip.Text = pointsText;
     }
 
     // Cores do HUD, seguindo a especificação: verde-escuro com verde luminoso no escuro; claro no tema claro.
@@ -474,20 +422,6 @@ public sealed class MainActivity : Activity
     }
 
     // Botão de início dentro da tela inicial: fecha a lupa e o painel lateral, deixando a tela inicial à vista.
-    void CloseHomePanels()
-    {
-        SetIdentifyOpen(false);
-        CloseDrawer();
-    }
-
-    void SetIdentifyOpen(bool open)
-    {
-        identifyOverlay!.Visibility = open ? ViewStates.Visible : ViewStates.Gone;
-        // Com o painel de identificação aberto o rodapé some; o "Fechar" volta para a tela inicial.
-        if (bottomNav is not null)
-            bottomNav.Visibility = open ? ViewStates.Gone : ViewStates.Visible;
-    }
-
     void OpenDrawer()
     {
         drawerScrim!.Visibility = ViewStates.Visible;
@@ -506,12 +440,6 @@ public sealed class MainActivity : Activity
         if (drawerPanel?.Visibility == ViewStates.Visible)
         {
             CloseDrawer();
-            return;
-        }
-
-        if (identifyOverlay?.Visibility == ViewStates.Visible)
-        {
-            SetIdentifyOpen(false);
             return;
         }
 
