@@ -34,6 +34,8 @@ public sealed class MainActivity : Activity
     MirroredStatus? status;
     TextView? identifyStatus;
     Button? pointsChip;
+    Button? identifyPointsChip;
+    View? bottomNav;
     LinearLayout? scoreTable;
     LinearLayout? identifyOverlay;
     LinearLayout? drawerPanel;
@@ -227,6 +229,8 @@ public sealed class MainActivity : Activity
         ApplyHudBackground(page);
         page.SetOnApplyWindowInsetsListener(new SystemBarInsetsListener(0, 0));
 
+        LinearLayout BuildHeader(out Button chip)
+        {
         var header = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         header.SetGravity(GravityFlags.CenterVertical);
         header.SetPadding(Dp(12), Dp(10), Dp(12), Dp(10));
@@ -247,12 +251,17 @@ public sealed class MainActivity : Activity
         header.AddView(logo, new LinearLayout.LayoutParams(0, Dp(56), 1f));
 
         // Painel de usuário e pontuação: só mostra o total (não abre nenhuma tela).
-        pointsChip = new Button(this) { TextSize = 13 };
-        pointsChip.SetAllCaps(false);
-        pointsChip.SetTextColor(HudText);
-        pointsChip.Background = Rounded(HudCard, 14, HudGreen, 2);
-        header.AddView(pointsChip, new LinearLayout.LayoutParams(-2, -2));
-        page.AddView(header, new LinearLayout.LayoutParams(-1, -2));
+        chip = new Button(this) { TextSize = 13 };
+        chip.SetAllCaps(false);
+        chip.SetTextColor(HudText);
+        chip.Background = Rounded(HudCard, 14, HudGreen, 2);
+        header.AddView(chip, new LinearLayout.LayoutParams(-2, -2));
+        return header;
+        }
+
+        var homeHeader = BuildHeader(out var homeChip);
+        pointsChip = homeChip;
+        page.AddView(homeHeader, new LinearLayout.LayoutParams(-1, -2));
 
         // Linha verde luminosa separando o cabeçalho do conteúdo.
         var headerLine = new View(this);
@@ -282,17 +291,22 @@ public sealed class MainActivity : Activity
         // Painel da lupa: foto, identificação e resultados.
         identifyOverlay = new LinearLayout(this) { Orientation = Orientation.Vertical, Visibility = ViewStates.Gone };
         ApplyHudBackground(identifyOverlay);
-        identifyOverlay.SetPadding(Dp(16), Dp(12), Dp(16), Dp(16));
-        identifyOverlay.SetOnApplyWindowInsetsListener(new SystemBarInsetsListener(16, 12));
+        identifyOverlay.SetOnApplyWindowInsetsListener(new SystemBarInsetsListener(0, 0));
+
+        // O mesmo cabeçalho da tela inicial (avatar, logo e pontos) ocupa o topo do painel; sem rodapé aqui.
+        identifyOverlay.AddView(BuildHeader(out var identifyChip), new LinearLayout.LayoutParams(-1, -2));
+        identifyPointsChip = identifyChip;
+        var identifyLine = new View(this);
+        identifyLine.SetBackgroundColor(HudGreen);
+        identifyOverlay.AddView(identifyLine, new LinearLayout.LayoutParams(-1, Dp(2)));
 
         var closeIdentify = new Button(this) { Text = "✕ Fechar" };
         closeIdentify.Click += (_, _) => SetIdentifyOpen(false);
-        identifyOverlay.AddView(closeIdentify, new LinearLayout.LayoutParams(-2, -2));
+        identifyOverlay.AddView(closeIdentify, new LinearLayout.LayoutParams(-2, -2) { LeftMargin = Dp(16), TopMargin = Dp(12) });
 
         var identifyScroll = new ScrollView(this);
-        // Espaço embaixo do conteúdo para o rodapé (que fica por cima do painel) não cobrir os botões.
         var identifyContent = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        identifyContent.SetPadding(0, 0, 0, Dp(72));
+        identifyContent.SetPadding(Dp(16), Dp(8), Dp(16), Dp(16));
         identifyScroll.AddView(identifyContent);
         identifyOverlay.AddView(identifyScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
@@ -339,8 +353,8 @@ public sealed class MainActivity : Activity
         frame.AddView(identifyOverlay, new FrameLayout.LayoutParams(-1, -1));
 
         // Rodapé de navegação (casinha, +, lupa, avião): fica sobre a tela inicial e o painel de identificação.
-        frame.AddView(BottomNavigation.Create(this, () => SetIdentifyOpen(true), CloseHomePanels),
-            new FrameLayout.LayoutParams(-1, -2, GravityFlags.Bottom));
+        bottomNav = BottomNavigation.Create(this, () => SetIdentifyOpen(true), CloseHomePanels);
+        frame.AddView(bottomNav, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Bottom));
 
         // Painel lateral (ao tocar no avatar): tema, fotos guardadas e packs.
         drawerScrim = new View(this) { Visibility = ViewStates.Gone };
@@ -424,7 +438,10 @@ public sealed class MainActivity : Activity
 
     void RefreshPoints()
     {
-        pointsChip!.Text = $"🏆 {ScoreStore.DisplayName}\n★ {ScoreStore.TotalPoints:N0} pts";
+        var pointsText = $"🏆 {ScoreStore.DisplayName}\n★ {ScoreStore.TotalPoints:N0} pts";
+        pointsChip!.Text = pointsText;
+        if (identifyPointsChip is not null)
+            identifyPointsChip.Text = pointsText;
     }
 
     // Cores do HUD, seguindo a especificação: verde-escuro com verde luminoso no escuro; claro no tema claro.
@@ -466,6 +483,9 @@ public sealed class MainActivity : Activity
     void SetIdentifyOpen(bool open)
     {
         identifyOverlay!.Visibility = open ? ViewStates.Visible : ViewStates.Gone;
+        // Com o painel de identificação aberto o rodapé some; o "Fechar" volta para a tela inicial.
+        if (bottomNav is not null)
+            bottomNav.Visibility = open ? ViewStates.Gone : ViewStates.Visible;
     }
 
     void OpenDrawer()
