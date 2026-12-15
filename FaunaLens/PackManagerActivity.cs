@@ -135,6 +135,8 @@ public sealed class PackManagerActivity : Activity
         var id = pack.PackId;
         var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         row.SetPadding(0, 8, 0, 8);
+        row.SetClipChildren(false);
+        row.SetClipToPadding(false);
 
         var check = new CheckBox(this) { Checked = enabled };
         check.Click += (_, _) => SetEnabled(id, check.Checked);
@@ -142,7 +144,10 @@ public sealed class PackManagerActivity : Activity
 
         var selected = id == selectedPackId ? "\n(selecionado para atualizar e ver propriedades)" : "";
         var label = new TextView(this) { Text = Describe(pack) + selected };
-        label.SetPadding(8, 0, 0, 0);
+        // O texto de várias linhas estava sendo cortado embaixo: reserva a altura da fonte e um respiro entre as linhas.
+        label.SetIncludeFontPadding(true);
+        label.SetLineSpacing(0, 1.15f);
+        label.SetPadding(8, 4, 0, 12);
         label.Click += (_, _) => SelectPack(id);
         row.AddView(label, new LinearLayout.LayoutParams(0, -2, 1f));
 
@@ -152,7 +157,7 @@ public sealed class PackManagerActivity : Activity
     static string Describe(InstalledFaunaPack pack)
     {
         var scope = pack.Region.Length == 0 ? string.Empty : $" · {pack.Region}";
-        return $"{pack.PackName}\n{pack.SpeciesCount} espécies · até {pack.ReferencesPerSpecies} imagens por espécie{scope}";
+        return $"{pack.PackName}\n{pack.SpeciesCount} espécies · {pack.ReferencesPerSpecies} imagens guardadas por espécie{scope}";
     }
 
     void SetEnabled(string packId, bool enabled)

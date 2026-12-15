@@ -241,12 +241,12 @@ public sealed class PackBuildForegroundService : Service
 
     // Espécies e imagens do pack: usado para saber se a rodada trouxe algo novo.
     static (int Species, int Images) Stats(FaunaPackData pack) =>
-        (pack.Entries.Count, pack.Entries.Sum(e => e.References.Count));
+        (pack.Entries.Count, pack.Entries.Sum(e => e.References.Count + e.ExtraSamples));
 
     // Completo quando há 50 espécies e cada uma tem 50 fotos (ou o que foi pedido).
     static bool IsComplete(FaunaPackData pack, PackBuildOptions options) =>
         pack.Entries.Count >= options.MaxSpecies
-        && pack.Entries.All(e => e.References.Count >= options.ImagesPerSpecies);
+        && pack.Entries.All(e => e.References.Count + e.ExtraSamples >= options.ImagesPerSpecies);
 
     // Mantém a CPU ativa com a tela apagada. Liberado no fim da execução.
     PowerManager.WakeLock? AcquireWakeLock()

@@ -11,6 +11,10 @@ public static class PackGrowthPolicy
     // descartadas: só o vetor delas fica no pack (formato 3).
     public const int MaxImagesPerSpecies = FaunaPackBuilder.PackLimits.MaxImagesPerSpecies;
 
+    // Fotos por espécie na criação automática por região: mais fotos no embedding identificam melhor,
+    // e só as 5 primeiras ficam guardadas.
+    public const int AutoRegionImagesPerSpecies = 20;
+
     // A cada N espécies novas, uma espécie que já está no pack recebe imagens novas.
     public const int NewAnimalsPerRepeat = 5;
 

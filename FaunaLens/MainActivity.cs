@@ -100,7 +100,7 @@ public sealed class MainActivity : Activity
         new AlertDialog.Builder(this)
             .SetTitle("Bem-vindo ao Biodex")
             .SetMessage("A identificação funciona offline: a IA já vem dentro do app.\n\n"
-                + "Para escolher o FaunaPack da sua região (50 espécies, 5 fotos por espécie), o Biodex pode usar sua "
+                + "Para escolher o FaunaPack da sua região (50 espécies, 20 fotos por espécie no embedding), o Biodex pode usar sua "
                 + "localização aproximada, só para descobrir o estado. Ela não é guardada nem enviada.\n\n"
                 + "Você também pode criar o pack depois, em Gerenciar FaunaPacks.")
             .SetPositiveButton("Usar minha localização", (_, _) =>
@@ -1273,13 +1273,13 @@ public sealed class MainActivity : Activity
         engine = null;
 
         RequestNotificationPermissionIfNeeded();
-        // Região automática: 50 espécies, 5 fotos por espécie.
+        // Região automática: 50 espécies, 20 fotos no embedding por espécie (5 guardadas).
         PackBuildLauncher.Start(this, new PackBuildOptions
         {
             PackName = $"Animais - {region}",
             StateProvince = region,
             MaxSpecies = 50,
-            ImagesPerSpecies = PackGrowthPolicy.MaxStoredImagesPerSpecies
+            ImagesPerSpecies = PackGrowthPolicy.AutoRegionImagesPerSpecies
         }.Normalized());
         result!.Text = $"Mudança de região detectada: criando um FaunaPack de {region} em segundo plano. Acompanhe pela notificação.";
     }
