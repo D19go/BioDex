@@ -23,7 +23,7 @@ on:
       images_per_species:
         description: "Imagens usadas no embedding por espécie (1 a 50; só 5 ficam salvas no pack)"
         required: true
-        default: "5"
+        default: "20"
       search_pages:
         description: "Páginas de busca de imagens no GBIF (até 300 ocorrências cada)"
         required: true

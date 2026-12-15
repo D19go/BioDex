@@ -16,7 +16,7 @@ internal static class Program
 {
     // Fotos usadas no embedding (até 50); só as primeiras 5 ficam guardadas no pack (PackLimits).
     const int MaxImagesPerSpecies = PackLimits.MaxImagesPerSpecies;
-    const int DefaultImagesPerSpecies = PackLimits.MaxStoredImagesPerSpecies;
+    const int DefaultImagesPerSpecies = 20;
     const int ExitComplete = 0;
     const int ExitError = 1;
     const int ExitIncomplete = 3;
