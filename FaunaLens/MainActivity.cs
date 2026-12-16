@@ -62,6 +62,10 @@ public sealed class MainActivity : Activity
     bool engineLoading;
     bool engineLoadFailed;
     bool startupFinished;
+    // Estado do modelo embutido: preparando (copia/carrega na primeira abertura) ou com problema (mensagem para o usuário).
+    bool modelPreparing = true;
+    string? modelProblem;
+    Button? avatarButton;
     bool regionCheckRunning;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -119,14 +123,131 @@ public sealed class MainActivity : Activity
 
         AppSettings.SetAutoRegionEnabled(true);
         AppSettings.SetRegionState(new RegionState(region));
-        StartRegionBuild(region);
+        await StartRegionPackFlowAsync(region);
+    }
+
+    // Antes de criar o pack da região no aparelho (demorado), oferece a prévia já pronta, se existir.
+    async Task StartRegionPackFlowAsync(string region)
+    {
+        status!.Text = $"Procurando uma prévia do pack de {region}...";
+        var offer = await PackPreviewDownloader.FindAsync(region, CancellationToken.None);
+        if (offer is null)
+        {
+            UpdateEngineStatus();
+            StartRegionBuild(region);
+            return;
+        }
+
+        var choice = await AskPreviewAsync(region, offer);
+        if (choice == PreviewChoice.Download)
+        {
+            await DownloadPreviewAsync(region, offer);
+            return;
+        }
+
+        UpdateEngineStatus();
+        if (choice == PreviewChoice.Build)
+        {
+            StartRegionBuild(region);
+            return;
+        }
+
+        // "Agora não": não pergunta de novo para esta região; o pack pode ser criado em Gerenciar FaunaPacks.
+        AppSettings.SetRegionState(new RegionState(region));
+        result!.Text = $"Tudo bem. Você pode criar ou importar o pack de {region} quando quiser, em Gerenciar FaunaPacks.";
+    }
+
+    enum PreviewChoice { Download, Build, Skip }
+
+    Task<PreviewChoice> AskPreviewAsync(string region, PackPreviewOffer offer)
+    {
+        var source = new TaskCompletionSource<PreviewChoice>();
+        var megabytes = offer.TotalBytes / 1024d / 1024d;
+        new AlertDialog.Builder(this)
+            .SetTitle($"Prévia do pack de {region}")
+            .SetMessage($"Já existe uma prévia pronta da sua região: {offer.Assets.Count} pack(s), cerca de {megabytes:0} MB.\n\n" +
+                        "Baixar é bem mais rápido do que criar o pack no aparelho. Use Wi-Fi se puder. " +
+                        "Depois você pode ampliar o pack com mais imagens em Gerenciar FaunaPacks.")
+            .SetPositiveButton("Baixar prévia", (_, _) => source.TrySetResult(PreviewChoice.Download))
+            .SetNegativeButton("Criar no aparelho", (_, _) => source.TrySetResult(PreviewChoice.Build))
+            .SetNeutralButton("Agora não", (_, _) => source.TrySetResult(PreviewChoice.Skip))
+            .SetOnCancelListener(new CancelListener(() => source.TrySetResult(PreviewChoice.Skip)))
+            .Show();
+        return source.Task;
+    }
+
+    sealed class CancelListener : Java.Lang.Object, IDialogInterfaceOnCancelListener
+    {
+        readonly Action action;
+        public CancelListener(Action action) => this.action = action;
+        public void OnCancel(IDialogInterface? dialog) => action();
+    }
+
+    // Baixa e instala os packs da prévia, um por vez. Se nada der certo, cria o pack no aparelho como antes.
+    async Task DownloadPreviewAsync(string region, PackPreviewOffer offer)
+    {
+        Directory.CreateDirectory(FileSystem.PackDirectory);
+        var installed = 0;
+        string? lastError = null;
+        long finishedBytes = 0;
+        var lastPercent = -1;
+
+        foreach (var asset in offer.Assets)
+        {
+            var temporaryPath = System.IO.Path.Combine(FileSystem.Root, $"preview_{Guid.NewGuid():N}.install");
+            try
+            {
+                await PackPreviewDownloader.DownloadAsync(asset, temporaryPath, bytes =>
+                {
+                    var percent = offer.TotalBytes > 0 ? (int)((finishedBytes + bytes) * 100 / offer.TotalBytes) : 0;
+                    if (percent == lastPercent)
+                        return;
+
+                    lastPercent = percent;
+                    uiHandler?.Post(() => status!.Text = $"Baixando a prévia de {region}: {percent}% ({asset.Name})");
+                }, CancellationToken.None);
+                finishedBytes += asset.Size;
+
+                status!.Text = $"Instalando {asset.Name}...";
+                await Task.Run(() => packManager.InstallAsync(temporaryPath).GetAwaiter().GetResult());
+                installed++;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
+            }
+            finally
+            {
+                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); } catch { /* arquivo temporário */ }
+            }
+        }
+
+        if (installed == 0)
+        {
+            result!.Text = $"Não consegui baixar a prévia ({lastError}). Vou criar o pack no aparelho.";
+            StartRegionBuild(region);
+            return;
+        }
+
+        AppSettings.SetRegionState(new RegionState(region));
+        await LoadCatalogOrInstalledPackAsync();
+        UpdateEngineStatus();
+        result!.Text = $"Prévia de {region} instalada: {installed} de {offer.Assets.Count} pack(s)." +
+            (lastError is null ? "" : $" Falhou em alguns ({lastError}).") +
+            "\nPara melhorar a identificação, amplie o pack com mais imagens em Gerenciar FaunaPacks.";
     }
 
     // Modelo embutido no APK: na primeira abertura é copiado para o armazenamento privado (uma vez só).
     async Task EnsureBundledModelAsync()
     {
-        if (File.Exists(FileSystem.ModelPath) || !EmbeddedModel.IsBundled(this))
+        if (File.Exists(FileSystem.ModelPath))
             return;
+
+        if (!EmbeddedModel.IsBundled(this))
+        {
+            modelProblem = "A IA offline não veio dentro deste APK. Instale a versão mais recente do app.";
+            return;
+        }
 
         status!.Text = "Preparando a IA offline pela primeira vez...";
         try
@@ -135,12 +256,23 @@ public sealed class MainActivity : Activity
         }
         catch (Exception ex)
         {
-            result!.Text = "Não consegui preparar a IA offline: " + ex.Message;
+            modelProblem = "Não consegui preparar a IA offline: " + ex.Message;
         }
     }
 
     async Task StartupAsync()
     {
+        try
+        {
+            // A IA vem primeiro: sem ela a identificação não funciona, e o status só diz "indisponível" se falhar de verdade.
+            await EnsureBundledModelAsync();
+            await InitializeEngineAsync();
+        }
+        finally
+        {
+            modelPreparing = false;
+        }
+
         // Criação de pack que o Android encerrou: retoma do checkpoint salvo.
         await Task.Run(() => PackBuildLauncher.ResumeIfInterrupted(this));
 
@@ -149,8 +281,7 @@ public sealed class MainActivity : Activity
 
         status!.Text = "Carregando catálogo de espécies...";
         await LoadCatalogOrInstalledPackAsync();
-        await EnsureBundledModelAsync();
-        await InitializeEngineAsync();
+        UpdateEngineStatus();
         startupFinished = true;
         _ = CheckRegionPacksAsync();
     }
@@ -186,12 +317,13 @@ public sealed class MainActivity : Activity
                 engine?.Dispose();
                 engine = newEngine;
                 engineLoadFailed = false;
+                modelProblem = null;
             }
         }
         catch (Exception ex)
         {
             engineLoadFailed = true;
-            result!.Text = $"Não foi possível carregar o BioCLIP offline: {ex.Message}";
+            modelProblem = $"Não foi possível carregar o BioCLIP offline: {ex.Message}";
         }
         finally
         {
@@ -224,6 +356,7 @@ public sealed class MainActivity : Activity
 
         // Avatar circular com contorno verde (foto real entra com a rede social).
         var avatar = new Button(this) { Text = ScoreStore.DisplayName.Substring(0, 1).ToUpperInvariant(), TextSize = 18 };
+        avatarButton = avatar;
         avatar.SetAllCaps(false);
         avatar.SetTextColor(HudText);
         avatar.Background = Circle(HudCard, HudGreen, 2);
@@ -236,11 +369,12 @@ public sealed class MainActivity : Activity
         logo.SetScaleType(ImageView.ScaleType.FitCenter);
         header.AddView(logo, new LinearLayout.LayoutParams(0, Dp(56), 1f));
 
-        // Painel de usuário e pontuação: só mostra o total (não abre nenhuma tela).
+        // Painel de usuário e pontuação: toque para editar o nome.
         chip = new Button(this) { TextSize = 13 };
         chip.SetAllCaps(false);
         chip.SetTextColor(HudText);
         chip.Background = Rounded(HudCard, 14, HudGreen, 2);
+        chip.Click += (_, _) => ShowNameDialog();
         header.AddView(chip, new LinearLayout.LayoutParams(-2, -2));
         return header;
         }
@@ -390,6 +524,40 @@ public sealed class MainActivity : Activity
     {
         var pointsText = $"🏆 {ScoreStore.DisplayName}\n★ {ScoreStore.TotalPoints:N0} pts";
         pointsChip!.Text = pointsText;
+        if (avatarButton is not null)
+            avatarButton.Text = ScoreStore.DisplayName.Substring(0, 1).ToUpperInvariant();
+    }
+
+    // Edita o nome mostrado no card do jogador. Os pontos ainda não têm tela própria.
+    void ShowNameDialog()
+    {
+        var box = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        box.SetPadding(Dp(24), Dp(12), Dp(24), 0);
+
+        var input = new EditText(this) { Text = ScoreStore.DisplayName, Hint = "Seu nome" };
+        input.SetSingleLine(true);
+        input.SetSelectAllOnFocus(true);
+        input.SetFilters(new Android.Text.IInputFilter[] { new Android.Text.InputFilterLengthFilter(24) });
+        box.AddView(input, new LinearLayout.LayoutParams(-1, -2));
+
+        var note = new TextView(this)
+        {
+            Text = $"Você tem {ScoreStore.TotalPoints:N0} pts. Esses pontos serão usados na próxima atualização do app.",
+            TextSize = 13
+        };
+        note.SetPadding(0, Dp(12), 0, 0);
+        box.AddView(note, new LinearLayout.LayoutParams(-1, -2));
+
+        new AlertDialog.Builder(this)
+            .SetTitle("Seu nome")
+            .SetView(box)
+            .SetPositiveButton("Salvar", (_, _) =>
+            {
+                ScoreStore.SetDisplayName(input.Text ?? "");
+                RefreshPoints();
+            })
+            .SetNegativeButton("Cancelar", (_, _) => { })
+            .Show();
     }
 
     // Cores do HUD, seguindo a especificação: verde-escuro com verde luminoso no escuro; claro no tema claro.
@@ -506,9 +674,17 @@ public sealed class MainActivity : Activity
 
     void UpdateEngineStatus()
     {
-        var modelStatus = engine?.IsReady == true
-            ? "BioCLIP offline pronto."
-            : "A IA offline não está disponível neste aparelho. Reinstale o aplicativo.";
+        string modelStatus;
+        if (engine?.IsReady == true)
+            modelStatus = "BioCLIP offline pronto.";
+        else if (modelPreparing || engineLoading)
+            modelStatus = "Preparando a IA offline...";
+        else if (modelProblem is not null)
+            modelStatus = modelProblem;
+        else if (PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
+            modelStatus = "Criando o FaunaPack em segundo plano. A IA volta quando terminar.";
+        else
+            modelStatus = "A IA offline está carregando. Se esta mensagem não sumir, reinstale o aplicativo.";
 
         var packStatus = installedPacks.Count == 0
             ? "Nenhum FaunaPack ativo. Crie um em “Criar FaunaPack por região” ou importe um .faunapack."
@@ -598,6 +774,8 @@ public sealed class MainActivity : Activity
         result!.Text = state.Status == "failed"
             ? $"A criação do FaunaPack falhou: {state.Error}"
             : "Criação do FaunaPack cancelada.";
+        // A IA desta tela foi liberada quando a criação começou: recarrega também quando ela falha ou é cancelada.
+        _ = ReloadPackAsync();
     }
 
     async Task ReloadPackAsync()
@@ -669,6 +847,10 @@ public sealed class MainActivity : Activity
         try
         {
             await LoadCatalogOrInstalledPackAsync();
+            // Quando uma criação de pack termina (ou é cancelada), a IA desta tela foi liberada: volta a carregar.
+            if (File.Exists(FileSystem.ModelPath) && engine?.IsReady != true
+                && !PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
+                await InitializeEngineAsync();
             UpdateEngineStatus();
         }
         catch (Exception ex)
@@ -702,7 +884,7 @@ public sealed class MainActivity : Activity
             AppSettings.SetRegionState(plan.Next);
 
             if (plan.StartRegion is not null)
-                StartRegionBuild(plan.StartRegion);
+                await StartRegionPackFlowAsync(plan.StartRegion);
         }
         catch (Exception)
         {
@@ -953,6 +1135,8 @@ public sealed class MainActivity : Activity
             return "";
 
         var outcome = new ScoreStore().Record(matches[0].Species);
+        // O card do jogador mostra o total novo na hora, sem esperar o app voltar para a tela.
+        RefreshPoints();
 
         // A tabela de pontos vai no próprio layout (scoreTable); o texto traz só avisos e critérios.
         BuildScoreTable(outcome);
