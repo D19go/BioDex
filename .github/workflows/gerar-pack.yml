@@ -9,39 +9,39 @@ on:
   workflow_dispatch:
     inputs:
       country:
-        description: "Código do país (duas letras)"
+        description: "País (2 letras)"
         required: true
         default: "BR"
       state:
-        description: "Estado ou província (vazio = país inteiro)"
+        description: "Estado (vazio = país todo)"
         required: false
-        default: "Paraná"
+        default: "São Paulo"
       percent:
-        description: "Porcentagem das espécies da classe (as mais registradas): 1 a 100"
+        description: "% das espécies (1-100)"
         required: true
         default: "10"
       images_per_species:
-        description: "Imagens usadas no embedding por espécie (1 a 50; só 5 ficam salvas no pack)"
+        description: "Fotos por espécie (1-50)"
         required: true
         default: "20"
       search_pages:
-        description: "Páginas de busca de imagens no GBIF (até 300 ocorrências cada)"
+        description: "Páginas de fotos (1-30)"
         required: true
         default: "10"
       discovery_pages:
-        description: "Páginas de descoberta de espécies no GBIF (até 300 ocorrências cada; 100 = 30 mil ocorrências)"
+        description: "Páginas de descoberta (reserva)"
         required: true
         default: "100"
       resume_run:
-        description: "Interno: execução anterior de onde continuar (deixe vazio)"
+        description: "Interno (deixe vazio)"
         required: false
         default: ""
       chain_index:
-        description: "Interno: quantas continuações já foram feitas (deixe 0)"
+        description: "Interno (deixe 0)"
         required: false
         default: "0"
       publicar:
-        description: "Criar o release com os packs no fim (use não para testes)"
+        description: "Publicar release?"
         type: choice
         options: [sim, nao]
         default: "sim"
@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        class: [Aves, Mammalia, Reptilia, Amphibia, Actinopterygii]
+        class: [Aves, Mammalia, Reptilia, Amphibia]
     env:
       GH_TOKEN: ${{ github.token }}
       PACK_COUNTRY: ${{ inputs.country }}
