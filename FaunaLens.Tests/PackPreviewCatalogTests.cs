@@ -1,3 +1,4 @@
+using Xunit;
 using FaunaLens.Services;
 
 namespace FaunaLens.Tests;
