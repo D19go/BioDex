@@ -42,6 +42,10 @@ internal static class Program
 
     static async Task<int> RunAsync(string[] args)
     {
+        // Subcomando: une vários packs em um só. Uso: merge --name "São Paulo" --output saida.faunapack a.faunapack b.faunapack
+        if (args.Length > 0 && args[0].Equals("merge", StringComparison.OrdinalIgnoreCase))
+            return RunMerge(args.Skip(1).ToArray());
+
         var values = ParseArgs(args);
         var country = Get(values, "country", "BR").ToUpperInvariant();
         var state = Get(values, "state", "");
@@ -99,6 +103,8 @@ internal static class Program
                 Log($"Sem registros: {ex.Message}");
                 return ExitEmpty;
             }
+            // Tamanho e peso (Wikidata) entram no catálogo salvo; falha de rede não derruba a geração.
+            await WikidataTraits.FillAsync(catalog.Species, Log, CancellationToken.None);
             catalog.Country = country;
             catalog.State = state;
             catalog.ScientificClass = scientificClass;
@@ -276,6 +282,26 @@ internal static class Program
         }
 
         return result;
+    }
+
+    static int RunMerge(string[] args)
+    {
+        string? name = null, output = null;
+        var inputs = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--name" && i + 1 < args.Length) name = args[++i];
+            else if (args[i] == "--output" && i + 1 < args.Length) output = args[++i];
+            else inputs.Add(args[i]);
+        }
+
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(output))
+            throw new ArgumentException("Uso: merge --name <nome> --output <arquivo> <pack>...");
+
+        var count = PackMerger.Merge(inputs, output, name);
+        var megabytes = new FileInfo(output).Length / 1024d / 1024d;
+        Log($"Pack unificado: {output} | {inputs.Count} packs | {count} espécies | {megabytes:0.0} MB");
+        return ExitComplete;
     }
 
     static string SpeciesFile(string speciesDir, SpeciesInput species) => Path.Combine(speciesDir, species.Id + ".json");

@@ -32,20 +32,16 @@ public static class ResultFormatter
             sb.AppendLine(best.Species.ScientificName);
         sb.AppendLine($"Similaridade: {best.Score:P1}");
 
+        // Logo abaixo da porcentagem: tamanho, peso e o que mais houver sobre o animal (só os campos preenchidos).
         var fields = new (string Label, string Value)[]
         {
-            ("Altura", best.Species.Height),
+            ("Tamanho", best.Species.Height),
             ("Peso", best.Species.Weight),
             ("Dieta", best.Species.Diet),
             ("Habitat", best.Species.Habitat)
-        }.Where(x => !string.IsNullOrWhiteSpace(x.Value)).ToList();
+        }.Where(x => !string.IsNullOrWhiteSpace(x.Value));
 
-        if (fields.Count > 0)
-        {
-            sb.AppendLine();
-            sb.AppendLine("FICHA");
-            foreach (var (label, value) in fields) sb.AppendLine($"{label}: {value}");
-        }
+        foreach (var (label, value) in fields) sb.AppendLine($"{label}: {value}");
 
         if (!string.IsNullOrWhiteSpace(best.Species.Curiosities))
         {

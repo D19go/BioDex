@@ -84,7 +84,20 @@ public sealed class CoreLogicTests : IDisposable
 
         Assert.Contains("Provável identificação: Capivara", text);
         Assert.DoesNotContain("FICHA", text);
-        Assert.DoesNotContain("Altura", text);
+        Assert.DoesNotContain("Tamanho", text);
+    }
+
+    [Fact]
+    public void Formatter_PutsSizeAndWeightRightBelowTheSimilarity()
+    {
+        var species = new Species { Id = "a", CommonName = "Capivara", Height = "60 cm de altura", Weight = "50 kg" };
+        var lines = ResultFormatter.Format(new[] { new SpeciesMatch(species, 0.90f) })
+            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+        var similarity = Array.FindIndex(lines, l => l.StartsWith("Similaridade"));
+        Assert.True(similarity >= 0);
+        Assert.Equal("Tamanho: 60 cm de altura", lines[similarity + 1]);
+        Assert.Equal("Peso: 50 kg", lines[similarity + 2]);
     }
 
     [Fact]

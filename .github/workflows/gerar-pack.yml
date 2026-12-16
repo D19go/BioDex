@@ -160,6 +160,10 @@ jobs:
       CHAIN_INDEX: ${{ inputs.chain_index }}
       PUBLICAR: ${{ inputs.publicar }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
       - uses: actions/download-artifact@v4
         with:
           pattern: status-*
@@ -200,19 +204,39 @@ jobs:
           echo "incomplete=$incomplete" >> "$GITHUB_OUTPUT"
           echo "other=$other" >> "$GITHUB_OUTPUT"
           echo "empty=${empty_list# }" >> "$GITHUB_OUTPUT"
-      - name: Publicar os packs (classes completas)
+      - name: Unificar os packs em um só arquivo
+        id: unificar
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0'
+        run: |
+          shopt -s nullglob
+          files=(packs/*.faunapack)
+          if [ ${#files[@]} -eq 0 ]; then exit 0; fi
+          area="${PACK_STATE:-$PACK_COUNTRY}"
+          file="unificado/FaunaPack-${area// /-}.faunapack"
+          mkdir -p unificado
+          dotnet run --project FaunaPackCli/FaunaPackCli.csproj -c Release -- merge \
+            --name "${area}" --output "$file" "${files[@]}"
+          ls -l unificado >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0'
+        with:
+          name: pack-unificado
+          path: unificado/*.faunapack
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Publicar o pack unificado
         if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR == 'sim'
         env:
           EMPTY: ${{ steps.decidir.outputs.empty }}
         run: |
           shopt -s nullglob
-          files=(packs/*.faunapack)
+          files=(unificado/*.faunapack)
           if [ ${#files[@]} -eq 0 ]; then
             # Nenhuma classe tem registros nesta área: não é erro. Termina com a mensagem no resumo.
             echo "Nenhum pack gerado: as classes pedidas não têm registros nesta área (veja o resultado por classe acima)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          notes="Packs gerados com dados do GBIF. Imagens CC0 ou CC BY; os créditos de cada imagem estão no manifest.json de cada pack."
+          notes="Pack único (aves, mamíferos, répteis e anfíbios) com dados do GBIF; tamanho e peso do Wikidata quando existem. Imagens CC0 ou CC BY; os créditos de cada imagem estão no species.json."
           if [ -n "$EMPTY" ]; then notes="$notes Sem dados no GBIF para esta área: $EMPTY."; fi
           gh release create "packs-${GITHUB_RUN_ID}" "${files[@]}" \
             -R "$GITHUB_REPOSITORY" \
@@ -220,7 +244,7 @@ jobs:
             --notes "$notes"
       - name: Pular a publicação (execução de teste)
         if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR != 'sim'
-        run: echo "Publicação desligada (publicar = nao). Os packs ficam nos artifacts pack-*." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Publicação desligada (publicar = nao). O pack unificado fica no artifact pack-unificado." >> "$GITHUB_STEP_SUMMARY"
       - name: Continuar em uma nova execução
         if: steps.decidir.outputs.incomplete != '0' && steps.decidir.outputs.other == '0' && fromJSON(inputs.chain_index) < 6
         run: |
