@@ -24,6 +24,14 @@ public sealed class GbifClient : IDisposable
         client.DefaultRequestHeaders.UserAgent.ParseAdd("FaunaPackBuilder/1.2 (Biodex)");
     }
 
+    // Só registros CC0 ou CC BY (as licenças que o pack aceita). Evita descobrir espécies cujas fotos seriam todas descartadas.
+    public bool OpenLicensesOnly { get; set; }
+
+    string LicenseFilter => OpenLicensesOnly ? "&license=CC0_1_0&license=CC_BY_4_0" : "";
+
+    // Máximo de espécies que uma descoberta devolve (cobre qualquer classe de um estado).
+    public const int MaxDiscoverySpecies = 3000;
+
     public async Task<List<GbifOccurrence>> SearchImagesAsync(
         string scientificName,
         string countryCode,
@@ -59,6 +67,7 @@ public sealed class GbifClient : IDisposable
                       "&basisOfRecord=MACHINE_OBSERVATION" +
                       "&occurrenceStatus=present" +
                       "&taxonRank=SPECIES" +
+                      LicenseFilter +
                       $"&limit={pageSize}&offset={offset}";
 
             var result = await GetJsonAsync<GbifSearchResponse>(url, ct);
@@ -88,9 +97,17 @@ public sealed class GbifClient : IDisposable
         int maxPages,
         CancellationToken ct,
         Action<string>? log = null,
-        long classKey = 0)
+        long classKey = 0,
+        IReadOnlyList<long>? classKeys = null)
     {
-        maximumSpecies = Math.Clamp(maximumSpecies, 1, 500);
+        // Várias classes (ex.: répteis = lagartos/cobras, tartarugas e crocodilianos) entram juntas no mesmo filtro.
+        var classes = new List<long>();
+        if (classKeys is not null) classes.AddRange(classKeys.Where(k => k > 0));
+        if (classKey > 0 && !classes.Contains(classKey)) classes.Add(classKey);
+        var classFilter = string.Concat(classes.Select(k => $"&classKey={k}"));
+        var classLabel = classes.Count == 0 ? "0" : string.Join("+", classes);
+
+        maximumSpecies = Math.Clamp(maximumSpecies, 1, MaxDiscoverySpecies);
         minimumOccurrences = Math.Clamp(minimumOccurrences, 1, 1000);
         // Até 300 páginas de 300 ocorrências: o GBIF limita offset + limit a 100 mil.
         maxPages = Math.Clamp(maxPages, 1, 300);
@@ -101,25 +118,49 @@ public sealed class GbifClient : IDisposable
         const int pageSize = 300;
         var counts = new Dictionary<long, int>();
         var lastPage = 0;
+        var areaFilter =
+            $"country={Uri.EscapeDataString(countryCode)}" +
+            (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
+            "&kingdom=Animalia" +
+            classFilter +
+            "&mediaType=StillImage" +
+            "&basisOfRecord=HUMAN_OBSERVATION" +
+            "&basisOfRecord=MACHINE_OBSERVATION" +
+            "&occurrenceStatus=present" +
+            "&taxonRank=SPECIES" +
+            LicenseFilter;
+
+        // Caminho principal: uma única consulta de faceta devolve TODAS as espécies da área com a contagem de registros.
+        // (Paginar as ocorrências só enxergava uma amostra das primeiras 30 mil.)
+        try
+        {
+            var facetUrl = $"{ApiRoot}/occurrence/search?{areaFilter}&limit=0&facet=speciesKey&facetLimit={MaxDiscoverySpecies}&facetMincount={minimumOccurrences}";
+            var facet = await GetJsonAsync<GbifSearchResponse>(facetUrl, ct);
+            foreach (var item in facet?.Facets.FirstOrDefault()?.Counts ?? new List<GbifFacetCount>())
+            {
+                if (long.TryParse(item.Name, out var speciesKey) && speciesKey > 0)
+                    counts[speciesKey] = item.Count;
+            }
+            log?.Invoke($"  GBIF: {counts.Count} espécies com imagem (classe {classLabel}, estado '{stateProvince}').");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            log?.Invoke($"  Faceta do GBIF indisponível ({ex.Message}); descobrindo por páginas.");
+            counts.Clear();
+        }
 
         // A mesma configuração de páginas da interface controla a descoberta.
         // Cada página pode trazer até 300 ocorrências.
         var discoveryPages = maxPages;
 
-        for (var page = 0; page < discoveryPages; page++)
+        // Plano B (ou área sem espécies na faceta): pagina as ocorrências.
+        var paginate = counts.Count == 0;
+        for (var page = 0; paginate && page < discoveryPages; page++)
         {
             ct.ThrowIfCancellationRequested();
             lastPage = page + 1;
             var offset = page * pageSize;
-            var url = $"{ApiRoot}/occurrence/search" +
-                      $"?country={Uri.EscapeDataString(countryCode)}" +
-                      (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
-                      "&kingdom=Animalia" +
-                      (classKey > 0 ? $"&classKey={classKey}" : "") +
-                      "&mediaType=StillImage" +
-                      "&occurrenceStatus=present" +
-                      "&taxonRank=SPECIES" +
-                      $"&limit={pageSize}&offset={offset}";
+            var url = $"{ApiRoot}/occurrence/search?{areaFilter}&limit={pageSize}&offset={offset}";
 
             GbifSearchResponse? search;
             try
@@ -135,14 +176,14 @@ public sealed class GbifClient : IDisposable
 
             if (page == 0)
             {
-                log?.Invoke($"  GBIF: {search?.Count ?? 0} ocorrências no total para esta consulta (classe {classKey}, estado '{stateProvince}').");
+                log?.Invoke($"  GBIF: {search?.Count ?? 0} ocorrências no total para esta consulta (classe {classLabel}, estado '{stateProvince}').");
                 if ((search?.Count ?? 0) == 0)
                 {
                     // Nada para este estado: lista os nomes de estado que o GBIF tem no país, para revelar grafias diferentes.
                     var names = await GetStateProvincesAsync(countryCode, ct);
                     var known = names.Count == 0 ? "nenhum" : string.Join("; ", names.Take(15));
                     throw new NoSpeciesFoundException(
-                        $"Nenhuma ocorrência no GBIF para a classe {classKey} em '{stateProvince}' (país {countryCode}). " +
+                        $"Nenhuma ocorrência no GBIF para a classe {classLabel} em '{stateProvince}' (país {countryCode}). " +
                         $"Estados com registros no país: {known}.");
                 }
             }
@@ -173,7 +214,7 @@ public sealed class GbifClient : IDisposable
 
         if (selected.Count == 0)
             throw new NoSpeciesFoundException(
-                $"Nenhuma espécie com pelo menos {minimumOccurrences} ocorrência(s) com imagem no GBIF para a classe {classKey} em '{stateProvince}' (país {countryCode}).");
+                $"Nenhuma espécie com pelo menos {minimumOccurrences} ocorrência(s) com imagem no GBIF para a classe {classLabel} em '{stateProvince}' (país {countryCode}).");
 
         log?.Invoke($"GBIF encontrou {selected.Count} espécies candidatas na área consultada.");
 
@@ -237,7 +278,8 @@ public sealed class GbifClient : IDisposable
         {
             "mammalia" => "Mamíferos",
             "aves" => "Aves",
-            "reptilia" => "Répteis",
+            // No GBIF, "Reptilia" é sinônimo sem registros; os répteis estão nestas três classes.
+            "reptilia" or "squamata" or "testudines" or "crocodylia" or "sphenodontia" => "Répteis",
             "amphibia" => "Anfíbios",
             "actinopterygii" or "chondrichthyes" or "sarcopterygii" or "cephalaspidomorphi" or "myxini" => "Peixes",
             _ => ""
@@ -351,9 +393,23 @@ public sealed class GbifClient : IDisposable
         ["Aves"] = 212,
         ["Mammalia"] = 359,
         ["Reptilia"] = 358,
+        ["Squamata"] = 11592253,
+        ["Testudines"] = 11418114,
+        ["Crocodylia"] = 11493978,
         ["Amphibia"] = 131,
         ["Actinopterygii"] = 204
     };
+
+    // Répteis no GBIF: a chave de "Reptilia" (358) não tem registros; eles ficam em Squamata, Testudines e Crocodylia.
+    static readonly long[] ReptileClassKeys = { 11592253, 11418114, 11493978 };
+
+    // Chaves de classe a filtrar: uma para a maioria das classes, três para répteis.
+    public async Task<long[]> ResolveClassKeysAsync(string className, CancellationToken ct = default)
+    {
+        if (string.Equals(className, "Reptilia", StringComparison.OrdinalIgnoreCase))
+            return ReptileClassKeys;
+        return new[] { await ResolveClassKeyAsync(className, ct) };
+    }
 
     // Chave da classe no GBIF. Confirma o nome pela API antes de usar; sem resposta válida, usa a chave conhecida.
     public async Task<long> ResolveClassKeyAsync(string className, CancellationToken ct = default)

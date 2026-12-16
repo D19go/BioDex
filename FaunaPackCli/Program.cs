@@ -42,6 +42,10 @@ internal static class Program
 
     static async Task<int> RunAsync(string[] args)
     {
+        // Subcomando: une vários packs em um só. Uso: merge --name "São Paulo" --output saida.faunapack a.faunapack b.faunapack
+        if (args.Length > 0 && args[0].Equals("merge", StringComparison.OrdinalIgnoreCase))
+            return RunMerge(args.Skip(1).ToArray());
+
         var values = ParseArgs(args);
         var country = Get(values, "country", "BR").ToUpperInvariant();
         var state = Get(values, "state", "");
@@ -73,12 +77,12 @@ internal static class Program
         var catalogPath = Path.Combine(work, "catalog.json");
         Directory.CreateDirectory(speciesDir);
 
-        using var gbif = new GbifClient { Log = Log };
+        using var gbif = new GbifClient { Log = Log, OpenLicensesOnly = true };
         using var encoder = new ImageEncoder(modelPath);
 
         // Filtro pela chave da classe no GBIF: evita que as classes tragam as mesmas espécies.
-        var classKey = await gbif.ResolveClassKeyAsync(scientificClass);
-        Log($"Classe {scientificClass}: chave GBIF {classKey}.");
+        var classKeys = await gbif.ResolveClassKeysAsync(scientificClass);
+        Log($"Classe {scientificClass}: chave(s) GBIF {string.Join(", ", classKeys)}.");
 
         // Lista de espécies: fixada na primeira execução e reaproveitada nas seguintes.
         CatalogState catalog;
@@ -92,13 +96,15 @@ internal static class Program
         {
             try
             {
-                catalog = await BuildCatalogAsync(gbif, country, state, classKey, percent, maxSpecies, discoveryPages, minOccurrences);
+                catalog = await BuildCatalogAsync(gbif, country, state, classKeys, percent, maxSpecies, discoveryPages, minOccurrences);
             }
             catch (NoSpeciesFoundException ex)
             {
                 Log($"Sem registros: {ex.Message}");
                 return ExitEmpty;
             }
+            // Tamanho e peso (Wikidata) entram no catálogo salvo; falha de rede não derruba a geração.
+            await WikidataTraits.FillAsync(catalog.Species, Log, CancellationToken.None);
             catalog.Country = country;
             catalog.State = state;
             catalog.ScientificClass = scientificClass;
@@ -162,12 +168,12 @@ internal static class Program
         return ExitComplete;
     }
 
-    // Por percentual: descobre até 500 espécies, ordenadas por registros, e pega a porcentagem do topo.
+    // Por percentual: descobre todas as espécies da classe, ordenadas por registros, e pega a porcentagem do topo.
     static async Task<CatalogState> BuildCatalogAsync(
         GbifClient gbif,
         string country,
         string state,
-        long classKey,
+        long[] classKeys,
         int? percent,
         int maxSpecies,
         int discoveryPages,
@@ -179,14 +185,14 @@ internal static class Program
                 throw new ArgumentException("--percent precisa estar entre 1 e 100.");
 
             var candidates = await gbif.DiscoverSpeciesAsync(
-                country, state, 500, minOccurrences, discoveryPages, CancellationToken.None, Log, classKey);
+                country, state, GbifClient.MaxDiscoverySpecies, minOccurrences, discoveryPages, CancellationToken.None, Log, 0, classKeys);
             var target = Math.Max(1, (int)Math.Ceiling(candidates.Count * share / 100.0));
             Log($"Descoberta: {candidates.Count} espécies; {share}% = {target}.");
             return new CatalogState { Percent = share, Target = target, Species = candidates.Take(target).ToList() };
         }
 
         var species = await gbif.DiscoverSpeciesAsync(
-            country, state, maxSpecies, minOccurrences, discoveryPages, CancellationToken.None, Log, classKey);
+            country, state, maxSpecies, minOccurrences, discoveryPages, CancellationToken.None, Log, 0, classKeys);
         return new CatalogState { Target = species.Count, Species = species };
     }
 
@@ -276,6 +282,26 @@ internal static class Program
         }
 
         return result;
+    }
+
+    static int RunMerge(string[] args)
+    {
+        string? name = null, output = null;
+        var inputs = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--name" && i + 1 < args.Length) name = args[++i];
+            else if (args[i] == "--output" && i + 1 < args.Length) output = args[++i];
+            else inputs.Add(args[i]);
+        }
+
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(output))
+            throw new ArgumentException("Uso: merge --name <nome> --output <arquivo> <pack>...");
+
+        var count = PackMerger.Merge(inputs, output, name);
+        var megabytes = new FileInfo(output).Length / 1024d / 1024d;
+        Log($"Pack unificado: {output} | {inputs.Count} packs | {count} espécies | {megabytes:0.0} MB");
+        return ExitComplete;
     }
 
     static string SpeciesFile(string speciesDir, SpeciesInput species) => Path.Combine(speciesDir, species.Id + ".json");

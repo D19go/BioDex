@@ -33,6 +33,8 @@
     <Compile Include="..\FaunaPackBuilder\Models.cs" Link="Shared\Builder\Models.cs" />
     <Compile Include="..\FaunaPackBuilder\PackWriter.cs" Link="Shared\Builder\PackWriter.cs" />
     <Compile Include="..\FaunaPackBuilder\GbifLicense.cs" Link="Shared\Builder\GbifLicense.cs" />
+    <Compile Include="..\FaunaPackBuilder\PackMerger.cs" Link="Shared\Builder\PackMerger.cs" />
+    <Compile Include="..\FaunaPackBuilder\WikidataTraits.cs" Link="Shared\Builder\WikidataTraits.cs" />
   </ItemGroup>
 
   <ItemGroup>
