@@ -7,6 +7,7 @@ on:
 jobs:
   diag:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - name: Consultas ao GBIF
         run: |
@@ -15,7 +16,7 @@ jobs:
           API = "https://api.gbif.org/v1"
           def get(path, **q):
               url = API + path + "?" + urllib.parse.urlencode(q, doseq=True)
-              with urllib.request.urlopen(url, timeout=60) as r:
+              with urllib.request.urlopen(url, timeout=40) as r:
                   return json.load(r)
           base = dict(country="BR", stateProvince="São Paulo", kingdom="Animalia", mediaType="StillImage", occurrenceStatus="present")
           print("== Nomes das chaves de classe")
@@ -36,12 +37,4 @@ jobs:
               f = d.get("facets", [])
               n = len(f[0]["counts"]) if f else 0
               print(k, "especies:", n)
-          print("== Especies por pagina de descoberta (Aves, 100 paginas de 300): quantas distintas nas 30 mil primeiras")
-          seen = set()
-          for p in range(100):
-              d = get("/occurrence/search", limit=300, offset=p*300, classKey=212, taxonRank="SPECIES", **base)
-              for r in d["results"]:
-                  if r.get("speciesKey"): seen.add(r["speciesKey"])
-              if len(d["results"]) < 300: break
-          print("Aves distintas nas primeiras 30 mil ocorrencias:", len(seen))
           PY
