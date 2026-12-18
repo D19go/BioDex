@@ -478,16 +478,6 @@ public sealed class MainActivity : Activity
         themeRow.AddView(themeSpinner, new LinearLayout.LayoutParams(0, -2, 2f));
         drawerContent.AddView(themeRow, new LinearLayout.LayoutParams(-1, -2));
 
-        var keepRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        keepRow.SetGravity(GravityFlags.CenterVertical);
-        keepRow.AddView(new TextView(this) { Text = "Fotos guardadas", TextSize = 15 }, new LinearLayout.LayoutParams(0, -2, 1f));
-        var keepSpinner = new Spinner(this);
-        keepSpinner.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, PhotoRetention.Labels);
-        keepSpinner.SetSelection(PhotoRetention.IndexOf(AppSettings.GetPhotoKeepRecent()));
-        keepSpinner.ItemSelected += (_, args) => OnPhotoKeepSelected(args.Position);
-        keepRow.AddView(keepSpinner, new LinearLayout.LayoutParams(0, -2, 2f));
-        drawerContent.AddView(keepRow, new LinearLayout.LayoutParams(-1, -2));
-
         AddSection(drawerContent, "FaunaPacks");
         var importPackButton = new Button(this) { Text = "📦 Importar FaunaPack" };
         importPackButton.Click += async (_, _) => await PickPackAsync();
@@ -948,8 +938,8 @@ public sealed class MainActivity : Activity
         previewBitmap?.Dispose();
         previewBitmap = displayBitmap;
         pendingPath = path;
-        // Aplica a configuração de fotos guardadas: apaga as capturas antigas, a foto aberta fica sempre.
-        PhotoRetention.Apply(FileSystem.PhotoDirectory, AppSettings.GetPhotoKeepRecent(), path);
+        // A pasta interna é só um cache de trabalho (as 5 mais recentes); a foto da câmera é guardada na galeria ao tirar.
+        PhotoRetention.Apply(FileSystem.PhotoDirectory, PhotoRetention.KeepRecent, path);
 
         processedPhotoCount++;
         if (processedPhotoCount >= ReleaseEarlierPhotosAt)
@@ -1029,9 +1019,16 @@ public sealed class MainActivity : Activity
             return;
         }
 
+        // Guarda a foto tirada na galeria do aparelho (Imagens/FaunaLens), fora da pasta interna do app.
+        var capturedPath = pendingPath;
+        var savedToGallery = GalleryPhotoSaver.Save(this, capturedPath);
+
         try
         {
             LoadImageFromFile(pendingPath, "Foto capturada");
+            status!.Text += savedToGallery
+                ? $"\nFoto salva na galeria (Imagens/{GalleryPhotoSaver.FolderName})."
+                : "\nNão foi possível salvar a foto na galeria; ela fica só na pasta interna do app.";
         }
         catch (Exception ex)
         {
@@ -1051,17 +1048,6 @@ public sealed class MainActivity : Activity
             result!.Text = $"Falha ao instalar o FaunaPack: {ex.Message}";
             UpdateEngineStatus();
         }
-    }
-
-    void OnPhotoKeepSelected(int index)
-    {
-        var keep = PhotoRetention.ValueAt(index);
-        if (keep == AppSettings.GetPhotoKeepRecent())
-            return;
-
-        AppSettings.SetPhotoKeepRecent(keep);
-        // Aplica logo na pasta, sem esperar a próxima foto.
-        PhotoRetention.Apply(FileSystem.PhotoDirectory, keep, pendingPath);
     }
 
     // Libera as fotos de referência de identificações anteriores. Remove as views antes, para nunca desenhar bitmap reciclado.
