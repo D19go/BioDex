@@ -1026,9 +1026,9 @@ public sealed class MainActivity : Activity
         try
         {
             LoadImageFromFile(pendingPath, "Foto capturada");
-            status!.Text += savedToGallery
-                ? $"\nFoto salva na galeria (Imagens/{GalleryPhotoSaver.FolderName})."
-                : "\nNão foi possível salvar a foto na galeria; ela fica só na pasta interna do app.";
+            result!.Text = savedToGallery
+                ? $"Foto salva na galeria (Imagens/{GalleryPhotoSaver.FolderName})."
+                : "Não foi possível salvar a foto na galeria; ela fica só na pasta interna do app.";
         }
         catch (Exception ex)
         {
