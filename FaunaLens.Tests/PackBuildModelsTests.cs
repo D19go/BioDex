@@ -25,13 +25,13 @@ public sealed class PackBuildModelsTests : IDisposable
     }
 
     [Fact]
-    public void ImagesPerSpeciesIsCappedAtFifty()
+    public void ImagesPerSpeciesIsCappedAtSeventyFive()
     {
         var options = new PackBuildOptions { PackName = "  Teste  ", ImagesPerSpecies = 500 }.Normalized();
 
-        // Até 50 fotos entram no embedding; só 5 ficam guardadas no pack (MaxStoredImagesPerSpecies).
+        // Até 75 fotos entram no embedding; só 5 ficam guardadas no pack (MaxStoredImagesPerSpecies).
         Assert.Equal(PackGrowthPolicy.MaxImagesPerSpecies, options.ImagesPerSpecies);
-        Assert.Equal(50, options.ImagesPerSpecies);
+        Assert.Equal(75, options.ImagesPerSpecies);
         Assert.Equal("Teste", options.PackName);
     }
 
