@@ -21,7 +21,7 @@ on:
         required: true
         default: "10"
       images_per_species:
-        description: "Fotos por espécie (1-50)"
+        description: "Fotos por espécie (1-75)"
         required: true
         default: "20"
       search_pages:
