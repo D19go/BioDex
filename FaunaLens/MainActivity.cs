@@ -483,6 +483,10 @@ public sealed class MainActivity : Activity
         importPackButton.Click += async (_, _) => await PickPackAsync();
         drawerContent.AddView(importPackButton);
 
+        var historyButton = new Button(this) { Text = "🕘 Histórico" };
+        historyButton.Click += (_, _) => StartActivity(new Intent(this, typeof(HistoryActivity)));
+        drawerContent.AddView(historyButton);
+
         var managePackButton = new Button(this) { Text = "📚 Gerenciar FaunaPacks" };
         managePackButton.Click += (_, _) => StartManagePacks();
         drawerContent.AddView(managePackButton);
@@ -1121,6 +1125,7 @@ public sealed class MainActivity : Activity
             return "";
 
         var outcome = new ScoreStore().Record(matches[0].Species);
+        SaveHistory(matches[0].Species, outcome);
         // O card do jogador mostra o total novo na hora, sem esperar o app voltar para a tela.
         RefreshPoints();
 
@@ -1134,6 +1139,35 @@ public sealed class MainActivity : Activity
             lines.Add("Aviso: espécie perigosa. Não se aproxime.");
         lines.Add($"Pontuação acumulada: {outcome.Total}.");
         return "\n\n" + string.Join("\n", lines);
+    }
+
+    // Registra no histórico o animal, a miniatura da foto e os pontos ganhos nesta identificação.
+    void SaveHistory(Species species, ScoreOutcome outcome)
+    {
+        try
+        {
+            var id = Guid.NewGuid().ToString("N");
+            string? photo = null;
+            var log = new HistoryLog(FileSystem.HistoryDirectory);
+
+            if (previewBitmap is not null && previewBitmap.Width > 0 && previewBitmap.Height > 0)
+            {
+                Directory.CreateDirectory(FileSystem.HistoryDirectory);
+                var scale = 360f / Math.Max(previewBitmap.Width, previewBitmap.Height);
+                var width = Math.Max(1, (int)(previewBitmap.Width * scale));
+                var height = Math.Max(1, (int)(previewBitmap.Height * scale));
+                using var thumbnail = Android.Graphics.Bitmap.CreateScaledBitmap(previewBitmap, width, height, true)!;
+                photo = HistoryLog.PhotoNameFor(id);
+                using var stream = File.Create(log.PhotoPath(photo));
+                thumbnail.Compress(Android.Graphics.Bitmap.CompressFormat.Jpeg!, 85, stream);
+            }
+
+            log.Add(species.CommonName ?? "", species.ScientificName ?? "", outcome.Earned, DateTime.UtcNow, photo, id);
+        }
+        catch
+        {
+            // O histórico nunca atrapalha a identificação.
+        }
     }
 
     // Tabela da pontuação, no estilo de planilha: nome à esquerda, valor à direita, linhas separadas.
