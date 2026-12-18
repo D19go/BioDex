@@ -33,12 +33,21 @@ internal static class Program
         {
             return RunAsync(args).GetAwaiter().GetResult();
         }
+        catch (HttpRequestException ex) when (IsGbifBusy(ex))
+        {
+            // GBIF limitando ou fora do ar depois de várias tentativas: não é falha do pack, o progresso fica salvo e o workflow continua depois.
+            Console.Error.WriteLine($"GBIF ocupado ({(int?)ex.StatusCode}); o progresso fica salvo e a execução continua depois.");
+            return ExitIncomplete;
+        }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"Erro: {ex.Message}");
             return ExitError;
         }
     }
+
+    static bool IsGbifBusy(HttpRequestException ex) =>
+        ex.StatusCode is System.Net.HttpStatusCode.TooManyRequests || (int?)ex.StatusCode >= 500;
 
     static async Task<int> RunAsync(string[] args)
     {
@@ -117,6 +126,7 @@ internal static class Program
         Log($"Progresso: {catalog.Species.Count - pending.Count}/{catalog.Species.Count} espécies; faltam {pending.Count}.");
 
         var newlyDone = 0;
+        var gbifBusy = false;
         foreach (var species in pending)
         {
             if (DateTime.UtcNow > deadline)
@@ -125,7 +135,19 @@ internal static class Program
                 break;
             }
 
-            var pack = await CollectAsync(gbif, encoder, species, country, state, searchPages, imagesPerSpecies, work);
+            PackSpecies pack;
+            try
+            {
+                pack = await CollectAsync(gbif, encoder, species, country, state, searchPages, imagesPerSpecies, work);
+            }
+            catch (HttpRequestException ex) when (IsGbifBusy(ex))
+            {
+                // As espécies já prontas ficam salvas; esta e as próximas são refeitas na continuação.
+                Log($"GBIF ocupado ({(int?)ex.StatusCode}) em {species.ScientificName}: pausa; o progresso fica salvo para continuar.");
+                gbifBusy = true;
+                break;
+            }
+
             SaveSpecies(speciesDir, pack);
             newlyDone++;
             if (pack.References.Count == 0)
@@ -136,7 +158,7 @@ internal static class Program
         if (remaining > 0)
         {
             Log($"Parcial: {catalog.Species.Count - remaining}/{catalog.Species.Count} espécies processadas.");
-            return newlyDone == 0 ? ExitStalled : ExitIncomplete;
+            return newlyDone == 0 && !gbifBusy ? ExitStalled : ExitIncomplete;
         }
 
         var packs = catalog.Species

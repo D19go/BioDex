@@ -246,9 +246,11 @@ jobs:
         if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR != 'sim'
         run: echo "Publicação desligada (publicar = nao). O pack unificado fica no artifact pack-unificado." >> "$GITHUB_STEP_SUMMARY"
       - name: Continuar em uma nova execução
-        if: steps.decidir.outputs.incomplete != '0' && steps.decidir.outputs.other == '0' && fromJSON(inputs.chain_index) < 6
+        if: steps.decidir.outputs.incomplete != '0' && steps.decidir.outputs.other == '0' && fromJSON(inputs.chain_index) < 12
         run: |
           next=$((CHAIN_INDEX + 1))
+          # Pausa antes de continuar: dá tempo do GBIF liberar o limite de requisições.
+          sleep 300
           gh workflow run gerar-pack.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
             -f country="$PACK_COUNTRY" \
             -f state="$PACK_STATE" \
@@ -261,7 +263,7 @@ jobs:
             -f chain_index="$next"
           echo "Continuação $next disparada a partir da execução $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
       - name: Parar (erro, sem progresso ou limite de continuações)
-        if: steps.decidir.outputs.other != '0' || (steps.decidir.outputs.incomplete != '0' && fromJSON(inputs.chain_index) >= 6)
+        if: steps.decidir.outputs.other != '0' || (steps.decidir.outputs.incomplete != '0' && fromJSON(inputs.chain_index) >= 12)
         run: |
           echo "Não há nova execução automática: veja o resultado por classe acima." >> "$GITHUB_STEP_SUMMARY"
           exit 1

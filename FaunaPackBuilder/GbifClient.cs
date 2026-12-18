@@ -451,7 +451,7 @@ public sealed class GbifClient : IDisposable
             }
             catch (HttpRequestException ex) when (IsRetryableStatus(ex.StatusCode) && attempt < RateLimitAttempts)
             {
-                var wait = TimeSpan.FromSeconds(Math.Min(120, 10 * attempt));
+                var wait = TimeSpan.FromSeconds(Math.Min(180, 20 * attempt));
                 Log?.Invoke($"  GBIF respondeu {(int?)ex.StatusCode}; nova tentativa {attempt + 1}/{RateLimitAttempts} em {wait.TotalSeconds:0} s...");
                 await Task.Delay(wait, ct);
             }
