@@ -171,7 +171,7 @@ public sealed class ReferenceImageInfo
 public static class PackLimits
 {
     public const int MaxStoredImagesPerSpecies = 5;
-    public const int MaxImagesPerSpecies = 50;
+    public const int MaxImagesPerSpecies = 75;
 }
 
 public sealed class PackSpecies

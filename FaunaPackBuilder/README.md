@@ -29,7 +29,7 @@ A mesma localização é usada tanto para **descoberta das espécies** quanto pa
 - descoberta por páginas de ocorrências, sem depender da faceta `speciesKey`;
 - validação adicional de `Animalia` e `SPECIES` após consultar o taxon no GBIF;
 - catálogo JSON salvo em UTF-8 sem BOM e com caracteres Unicode legíveis (por exemplo, `pavão` em vez de `pavão` escapado como `\\u00e3`);
-- imagens mantêm a exigência configurada de 1 a 50 referências por espécie;
+- imagens mantêm a exigência configurada de 1 a 75 referências por espécie;
 - referências licenciadas continuam sendo filtradas conforme as opções da interface.
 
 ### Observação sobre dados biológicos
