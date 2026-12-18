@@ -39,6 +39,13 @@ public sealed class MainActivity : Activity
     Button? postFromIdentifyButton;
     string? identifiedPhotoPath;
     int lastAwardedPoints;
+
+    // Trilha: botão no painel de identificação, faixa com o andamento e relatório na tela.
+    readonly TrailStore trailStore = new(FileSystem.TrailDirectory);
+    Button? trailButton;
+    TextView? trailBanner;
+    LinearLayout? trailReportCard;
+    TextView? trailReportText;
     LinearLayout? scoreTable;
     LinearLayout? identifyOverlay;
     LinearLayout? drawerPanel;
@@ -376,7 +383,20 @@ public sealed class MainActivity : Activity
 
         var closeIdentify = new Button(this) { Text = "✕ Fechar" };
         closeIdentify.Click += (_, _) => SetIdentifyOpen(false);
-        identifyOverlay.AddView(closeIdentify, new LinearLayout.LayoutParams(-2, -2));
+        var identifyHeader = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        identifyHeader.SetGravity(GravityFlags.CenterVertical);
+        identifyHeader.AddView(closeIdentify, new LinearLayout.LayoutParams(-2, -2));
+        identifyHeader.AddView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        trailButton = new Button(this);
+        trailButton.SetAllCaps(false);
+        trailButton.Click += (_, _) => OnTrailButtonClicked();
+        identifyHeader.AddView(trailButton, new LinearLayout.LayoutParams(-2, -2));
+        identifyOverlay.AddView(identifyHeader, new LinearLayout.LayoutParams(-1, -2));
+
+        // Faixa com o andamento da trilha (só aparece durante a trilha).
+        trailBanner = new TextView(this) { TextSize = 14, Visibility = ViewStates.Gone };
+        trailBanner.SetPadding(Dp(4), Dp(6), Dp(4), Dp(6));
+        identifyOverlay.AddView(trailBanner, new LinearLayout.LayoutParams(-1, -2));
 
         var identifyScroll = new ScrollView(this);
         // Espaço embaixo do conteúdo para o rodapé (que fica por cima do painel) não cobrir os botões.
@@ -384,6 +404,18 @@ public sealed class MainActivity : Activity
         identifyContent.SetPadding(0, 0, 0, Dp(72));
         identifyScroll.AddView(identifyContent);
         identifyOverlay.AddView(identifyScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // Relatório da última trilha finalizada.
+        trailReportCard = new LinearLayout(this) { Orientation = Orientation.Vertical, Visibility = ViewStates.Gone };
+        trailReportCard.SetPadding(0, 0, 0, Dp(12));
+        trailReportText = new TextView(this) { TextSize = 14 };
+        trailReportText.SetTextIsSelectable(true);
+        trailReportCard.AddView(trailReportText);
+        var hideReport = new Button(this) { Text = "Ocultar relatório" };
+        hideReport.SetAllCaps(false);
+        hideReport.Click += (_, _) => trailReportCard!.Visibility = ViewStates.Gone;
+        trailReportCard.AddView(hideReport, new LinearLayout.LayoutParams(-2, -2));
+        identifyContent.AddView(trailReportCard, new LinearLayout.LayoutParams(-1, -2));
 
         preview = new ImageView(this);
         preview.SetBackgroundColor(Color.Rgb(238, 238, 238));
@@ -877,6 +909,51 @@ public sealed class MainActivity : Activity
     void SetIdentifyOpen(bool open)
     {
         identifyOverlay!.Visibility = open ? ViewStates.Visible : ViewStates.Gone;
+        if (open)
+            RefreshTrailUi();
+    }
+
+    // Botão da trilha: inicia quando não há trilha e finaliza (mostrando o relatório) quando há.
+    void OnTrailButtonClicked()
+    {
+        if (!trailStore.IsActive)
+        {
+            trailStore.Start(DateTime.UtcNow);
+            trailReportCard!.Visibility = ViewStates.Gone;
+            RefreshTrailUi();
+            return;
+        }
+
+        var trail = trailStore.Finish(DateTime.UtcNow);
+        RefreshTrailUi();
+        if (trail is null)
+            return;
+
+        trailReportText!.Text = TrailReport.Format(trail, DateTime.UtcNow);
+        trailReportCard!.Visibility = ViewStates.Visible;
+    }
+
+    void RefreshTrailUi()
+    {
+        var trail = trailStore.Current;
+        trailButton!.Text = trail is null ? "🥾 Iniciar trilha" : "⏹ Finalizar trilha";
+        trailBanner!.Visibility = trail is null ? ViewStates.Gone : ViewStates.Visible;
+        if (trail is not null)
+            trailBanner.Text = $"🥾 Trilha em andamento · {trail.Sightings.Count} avistamentos · {trail.TotalPoints} pts";
+    }
+
+    // Cada identificação confiante durante a trilha vira um avistamento, com os pontos ganhos.
+    void RecordTrailSighting(Species species, ScoreOutcome outcome)
+    {
+        try
+        {
+            if (trailStore.AddSighting(species.CommonName, species.ScientificName, outcome.Earned, DateTime.UtcNow) is not null)
+                RefreshTrailUi();
+        }
+        catch
+        {
+            // A trilha nunca atrapalha a identificação.
+        }
     }
 
     void OpenDrawer()
@@ -1520,6 +1597,7 @@ public sealed class MainActivity : Activity
 
         var outcome = new ScoreStore().Record(matches[0].Species);
         lastAwardedPoints = outcome.Earned;
+        RecordTrailSighting(matches[0].Species, outcome);
 
         // A tabela de pontos vai no próprio layout (scoreTable); o texto traz só avisos e critérios.
         BuildScoreTable(outcome);

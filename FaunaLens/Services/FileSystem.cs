@@ -18,6 +18,9 @@ public static class FileSystem
     // Packs instalados (um diretório por pack).
     public static string PackDirectory => Path.Combine(Root, "packs");
 
+    // Trilhas: a que está em andamento e a última finalizada.
+    public static string TrailDirectory => Path.Combine(Root, "trails");
+
     public static string PhotoDirectory => Path.Combine(Root, "captures");
     public static string PackImportPath => Path.Combine(Root, "faunapack.install");
 
