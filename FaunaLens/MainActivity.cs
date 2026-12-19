@@ -138,10 +138,30 @@ public sealed class MainActivity : Activity
             return;
         }
 
-        var choice = await AskPreviewAsync(region, offer);
-        if (choice == PreviewChoice.Download)
+        var installedGroups = new HashSet<string>();
+        try
         {
-            await DownloadPreviewAsync(region, offer);
+            foreach (var pack in await packManager.ListAsync())
+            {
+                var (group, packRegion) = PackGroups.OfPackName(pack.PackName);
+                if (BrazilRegions.Same(packRegion, region) || BrazilRegions.Same(pack.Region ?? "", region))
+                    installedGroups.Add(group);
+            }
+        }
+        catch { /* sem a lista, oferece tudo */ }
+
+        var options = offer.GroupOptions(installedGroups);
+        if (options.Count == 0)
+        {
+            UpdateEngineStatus();
+            result!.Text = $"O pack de {region} já está instalado.";
+            return;
+        }
+
+        var (choice, chosen) = await AskPreviewAsync(region, options);
+        if (choice == PreviewChoice.Download && chosen is not null)
+        {
+            await DownloadPreviewAsync(region, chosen);
             return;
         }
 
@@ -159,19 +179,22 @@ public sealed class MainActivity : Activity
 
     enum PreviewChoice { Download, Build, Skip }
 
-    Task<PreviewChoice> AskPreviewAsync(string region, PackPreviewOffer offer)
+    Task<(PreviewChoice, PackPreviewOffer?)> AskPreviewAsync(string region, IReadOnlyList<PackPreviewOffer> options)
     {
-        var source = new TaskCompletionSource<PreviewChoice>();
-        var megabytes = offer.TotalBytes / 1024d / 1024d;
+        var source = new TaskCompletionSource<(PreviewChoice, PackPreviewOffer?)>();
+        var labels = options.Select(option =>
+        {
+            var megabytes = option.TotalBytes / 1024d / 1024d;
+            var name = option.Title == PackGroups.All ? "TODOS" : option.Title.ToUpperInvariant();
+            return $"{name} – cerca de {megabytes:0} MB";
+        }).ToArray();
+
         new AlertDialog.Builder(this)
-            .SetTitle($"Prévia do pack de {region}")
-            .SetMessage($"Já existe uma prévia pronta da sua região: {offer.Assets.Count} pack(s), cerca de {megabytes:0} MB.\n\n" +
-                        "Baixar é bem mais rápido do que criar o pack no aparelho. Use Wi-Fi se puder. " +
-                        "Depois você pode ampliar o pack com mais imagens em Gerenciar FaunaPacks.")
-            .SetPositiveButton("Baixar prévia", (_, _) => source.TrySetResult(PreviewChoice.Download))
-            .SetNegativeButton("Criar no aparelho", (_, _) => source.TrySetResult(PreviewChoice.Build))
-            .SetNeutralButton("Agora não", (_, _) => source.TrySetResult(PreviewChoice.Skip))
-            .SetOnCancelListener(new CancelListener(() => source.TrySetResult(PreviewChoice.Skip)))
+            .SetTitle($"O pack de {region} já existe")
+            .SetItems(labels, (_, args) => source.TrySetResult((PreviewChoice.Download, options[args.Which])))
+            .SetNegativeButton("Criar no aparelho", (_, _) => source.TrySetResult((PreviewChoice.Build, null)))
+            .SetNeutralButton("Agora não", (_, _) => source.TrySetResult((PreviewChoice.Skip, null)))
+            .SetOnCancelListener(new CancelListener(() => source.TrySetResult((PreviewChoice.Skip, null))))
             .Show();
         return source.Task;
     }
@@ -232,7 +255,10 @@ public sealed class MainActivity : Activity
         AppSettings.SetRegionState(new RegionState(region));
         await LoadCatalogOrInstalledPackAsync();
         UpdateEngineStatus();
-        result!.Text = $"Prévia de {region} instalada: {installed} de {offer.Assets.Count} pack(s)." +
+        var removedNote = packManager.LastRemovedRedundant.Count > 0
+            ? $"\nPacks repetidos removidos: {string.Join(", ", packManager.LastRemovedRedundant)}."
+            : "";
+        result!.Text = $"Pack de {region} ({offer.Title}) instalado: {installed} de {offer.Assets.Count} arquivo(s)." + removedNote +
             (lastError is null ? "" : $" Falhou em alguns ({lastError}).") +
             "\nPara melhorar a identificação, amplie o pack com mais imagens em Gerenciar FaunaPacks.";
     }

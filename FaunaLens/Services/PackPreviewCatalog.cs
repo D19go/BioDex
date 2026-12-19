@@ -3,12 +3,47 @@ using System.Text.Json;
 namespace FaunaLens.Services;
 
 // Um arquivo .faunapack de uma prévia publicada.
-public sealed record PackPreviewAsset(string Name, string Url, long Size);
+public sealed record PackPreviewAsset(string Name, string Url, long Size)
+{
+    // "Todos" (pack completo) ou o grupo do arquivo: Aves, Mamíferos, Répteis, Anfíbios.
+    public string Group => PackGroups.OfAssetName(Name);
+}
 
 // Prévia de uma região: os packs já prontos (um por classe de animais) publicados em uma release do GitHub.
 public sealed record PackPreviewOffer(string Tag, string Title, IReadOnlyList<PackPreviewAsset> Assets)
 {
     public long TotalBytes => Assets.Sum(asset => asset.Size);
+
+    // Opções para o usuário escolher: "Todos" (pack completo) e um item por grupo (Aves, Mamíferos...).
+    // Grupos já instalados não são oferecidos; com o pack completo instalado, não há o que oferecer.
+    // Release antiga sem pack completo: "Todos" baixa todos os arquivos dela.
+    public IReadOnlyList<PackPreviewOffer> GroupOptions(IReadOnlySet<string>? installedGroups = null)
+    {
+        installedGroups ??= new HashSet<string>();
+        if (installedGroups.Contains(PackGroups.All))
+            return Array.Empty<PackPreviewOffer>();
+
+        var options = new List<PackPreviewOffer>();
+        var complete = Assets.Where(asset => asset.Group == PackGroups.All).ToList();
+        var groups = Assets.Where(asset => asset.Group != PackGroups.All).ToList();
+
+        if (complete.Count > 0)
+            options.Add(new PackPreviewOffer(Tag, PackGroups.All, complete));
+        else if (groups.Count > 1)
+            options.Add(new PackPreviewOffer(Tag, PackGroups.All, groups.Where(asset => !installedGroups.Contains(asset.Group)).ToList()));
+
+        foreach (var name in PackGroups.DisplayOrder.Where(group => group != PackGroups.All))
+        {
+            if (installedGroups.Contains(name))
+                continue;
+
+            var assets = groups.Where(asset => asset.Group == name).ToList();
+            if (assets.Count > 0)
+                options.Add(new PackPreviewOffer(Tag, name, assets));
+        }
+
+        return options.Where(option => option.Assets.Count > 0).ToList();
+    }
 }
 
 // Procura, nas releases do repositório, os packs prontos de uma região. Sem dependências do Android, para ser testado.
