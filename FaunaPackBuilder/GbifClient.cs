@@ -326,18 +326,32 @@ public sealed class GbifClient : IDisposable
         var hash = Convert.ToHexString(
             MD5.HashData(Encoding.UTF8.GetBytes(media.Identifier))).ToLowerInvariant();
         var url = $"{ApiRoot}/image/cache/800x/occurrence/{occurrence.Key}/media/{hash}";
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(ImageTimeout);
-        try
+        // O cache de imagens do GBIF limita (429) quando há muitas execuções juntas: espera e tenta de novo antes de desistir.
+        for (var attempt = 1; ; attempt++)
         {
-            using var response = await client.GetAsync(url, timeout.Token);
-            response.EnsureSuccessStatusCode();
-            return await response.Content.ReadAsByteArrayAsync(timeout.Token);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            // Só o limite de tempo cancelou: vira erro comum, para o chamador pular esta imagem.
-            throw new TimeoutException($"o GBIF não entregou a imagem em {ImageTimeout.TotalSeconds:0} s");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(ImageTimeout);
+            try
+            {
+                using var response = await client.GetAsync(url, timeout.Token);
+                if (attempt < 5 && (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500))
+                {
+                    var wait = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(3 * Math.Pow(2, attempt - 1));
+                    await Task.Delay(wait > TimeSpan.FromSeconds(60) ? TimeSpan.FromSeconds(60) : wait, ct);
+                    continue;
+                }
+
+                response.EnsureSuccessStatusCode();
+                return await response.Content.ReadAsByteArrayAsync(timeout.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                if (attempt < 3)
+                    continue;
+
+                // Só o limite de tempo cancelou: vira erro comum, para o chamador pular esta imagem.
+                throw new TimeoutException($"o GBIF não entregou a imagem em {ImageTimeout.TotalSeconds:0} s");
+            }
         }
     }
 

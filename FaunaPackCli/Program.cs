@@ -122,6 +122,27 @@ internal static class Program
 
         Log($"Pack: {packName} | {catalog.Species.Count} espécies | até {imagesPerSpecies} imagens cada");
 
+        // Packs feitos sob limite do GBIF (429) podem ter espécies salvas sem nenhuma imagem: refaz essas.
+        if (string.Equals(Get(values, "retry-empty", "nao"), "sim", StringComparison.OrdinalIgnoreCase))
+        {
+            var reopened = 0;
+            foreach (var species in catalog.Species)
+            {
+                var file = SpeciesFile(speciesDir, species);
+                if (!File.Exists(file))
+                    continue;
+
+                var saved = LoadSpecies(speciesDir, species);
+                if (saved.References.Count == 0 && saved.ExtraSamples == 0)
+                {
+                    File.Delete(file);
+                    reopened++;
+                }
+            }
+
+            Log($"Espécies sem imagens reabertas para nova tentativa: {reopened}.");
+        }
+
         var pending = catalog.Species.Where(species => !File.Exists(SpeciesFile(speciesDir, species))).ToList();
         Log($"Progresso: {catalog.Species.Count - pending.Count}/{catalog.Species.Count} espécies; faltam {pending.Count}.");
 
@@ -237,6 +258,7 @@ internal static class Program
 
         var usedMedia = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var usedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var transientFailures = 0;
 
         foreach (var occurrence in candidates)
         {
@@ -298,10 +320,16 @@ internal static class Program
                 }
                 catch (Exception ex)
                 {
+                    if (ex is TimeoutException || (ex is HttpRequestException http && IsGbifBusy(http)))
+                        transientFailures++;
                     Log($"  imagem ignorada: {ex.Message}");
                 }
             }
         }
+
+        // Nenhuma imagem porque o GBIF bloqueou os downloads: não grava a espécie como vazia, tenta de novo na continuação.
+        if (result.SampleCount == 0 && transientFailures > 0)
+            throw new HttpRequestException("downloads de imagem bloqueados pelo GBIF", null, System.Net.HttpStatusCode.TooManyRequests);
 
         return result;
     }

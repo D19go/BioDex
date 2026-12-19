@@ -45,6 +45,11 @@ on:
         type: choice
         options: [sim, nao]
         default: "sim"
+      refazer_vazias:
+        description: "Refazer espécies sem foto?"
+        type: choice
+        options: [nao, sim]
+        default: "nao"
 
 permissions:
   contents: write
@@ -69,6 +74,7 @@ jobs:
       PACK_PAGES: ${{ inputs.search_pages }}
       PACK_DISCOVERY: ${{ inputs.discovery_pages }}
       RESUME_RUN: ${{ inputs.resume_run }}
+      PACK_RETRY_EMPTY: ${{ inputs.refazer_vazias }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -105,6 +111,7 @@ jobs:
             --images "$PACK_IMAGES" \
             --pages "$PACK_PAGES" \
             --discovery-pages "$PACK_DISCOVERY" \
+            --retry-empty "$PACK_RETRY_EMPTY" \
             --model model/bioclip_image.onnx \
             --output "$file" \
             --work work
@@ -262,6 +269,7 @@ jobs:
             -f search_pages="$PACK_PAGES" \
             -f discovery_pages="$PACK_DISCOVERY" \
             -f publicar="$PUBLICAR" \
+            -f refazer_vazias=nao \
             -f resume_run="$GITHUB_RUN_ID" \
             -f chain_index="$next"
           echo "Continuação $next disparada a partir da execução $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
