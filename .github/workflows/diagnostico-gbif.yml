@@ -1,0 +1,21 @@
+name: Diagnóstico GBIF (temporário)
+on:
+  push:
+    paths: ['.github/diag/**']
+permissions:
+  contents: read
+jobs:
+  biomas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Listar a pasta de biomas do IBGE
+        run: |
+          base="https://geoftp.ibge.gov.br/informacoes_ambientais/estudos_ambientais/biomas/vetores/"
+          curl -sSL --max-time 60 "$base" | grep -oE 'href="[^"]+"' | head -40 || true
+          echo "--- tentativa de baixar"
+          for f in Biomas_250mil.zip Biomas250mil.zip Biomas_5000mil.zip Biomas5000mil.zip; do
+            code=$(curl -sSL --max-time 120 -o "/tmp/$f" -w "%{http_code} %{size_download}" "$base$f" || echo falhou)
+            echo "$f -> $code"
+          done
+          ls -l /tmp/*.zip 2>/dev/null || true
