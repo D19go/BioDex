@@ -141,7 +141,118 @@ public sealed class MainActivity : Activity
 
         AppSettings.SetAutoRegionEnabled(true);
         AppSettings.SetRegionState(new RegionState(region));
-        StartRegionBuild(region);
+        await StartRegionPackFlowAsync(region);
+    }
+
+    // Antes de criar o pack da região no aparelho (demorado), oferece a prévia já pronta, se existir.
+    async Task StartRegionPackFlowAsync(string region)
+    {
+        status!.Text = $"Procurando uma prévia do pack de {region}...";
+        var offer = await PackPreviewDownloader.FindAsync(region, CancellationToken.None);
+        if (offer is null)
+        {
+            UpdateEngineStatus();
+            StartRegionBuild(region);
+            return;
+        }
+
+        var choice = await AskPreviewAsync(region, offer);
+        if (choice == PreviewChoice.Download)
+        {
+            await DownloadPreviewAsync(region, offer);
+            return;
+        }
+
+        UpdateEngineStatus();
+        if (choice == PreviewChoice.Build)
+        {
+            StartRegionBuild(region);
+            return;
+        }
+
+        // "Agora não": não pergunta de novo para esta região; o pack pode ser criado em Gerenciar FaunaPacks.
+        AppSettings.SetRegionState(new RegionState(region));
+        result!.Text = $"Tudo bem. Você pode criar ou importar o pack de {region} quando quiser, em Gerenciar FaunaPacks.";
+    }
+
+    enum PreviewChoice { Download, Build, Skip }
+
+    Task<PreviewChoice> AskPreviewAsync(string region, PackPreviewOffer offer)
+    {
+        var source = new TaskCompletionSource<PreviewChoice>();
+        var megabytes = offer.TotalBytes / 1024d / 1024d;
+        new AlertDialog.Builder(this)
+            .SetTitle($"Prévia do pack de {region}")
+            .SetMessage($"Já existe uma prévia pronta da sua região: {offer.Assets.Count} pack(s), cerca de {megabytes:0} MB.\n\n" +
+                        "Baixar é bem mais rápido do que criar o pack no aparelho. Use Wi-Fi se puder. " +
+                        "Depois você pode ampliar o pack com mais imagens em Gerenciar FaunaPacks.")
+            .SetPositiveButton("Baixar prévia", (_, _) => source.TrySetResult(PreviewChoice.Download))
+            .SetNegativeButton("Criar no aparelho", (_, _) => source.TrySetResult(PreviewChoice.Build))
+            .SetNeutralButton("Agora não", (_, _) => source.TrySetResult(PreviewChoice.Skip))
+            .SetOnCancelListener(new CancelListener(() => source.TrySetResult(PreviewChoice.Skip)))
+            .Show();
+        return source.Task;
+    }
+
+    sealed class CancelListener : Java.Lang.Object, IDialogInterfaceOnCancelListener
+    {
+        readonly Action action;
+        public CancelListener(Action action) => this.action = action;
+        public void OnCancel(IDialogInterface? dialog) => action();
+    }
+
+    // Baixa e instala os packs da prévia, um por vez. Se nada der certo, cria o pack no aparelho como antes.
+    async Task DownloadPreviewAsync(string region, PackPreviewOffer offer)
+    {
+        Directory.CreateDirectory(FileSystem.PackDirectory);
+        var installed = 0;
+        string? lastError = null;
+        long finishedBytes = 0;
+        var lastPercent = -1;
+
+        foreach (var asset in offer.Assets)
+        {
+            var temporaryPath = System.IO.Path.Combine(FileSystem.Root, $"preview_{Guid.NewGuid():N}.install");
+            try
+            {
+                await PackPreviewDownloader.DownloadAsync(asset, temporaryPath, bytes =>
+                {
+                    var percent = offer.TotalBytes > 0 ? (int)((finishedBytes + bytes) * 100 / offer.TotalBytes) : 0;
+                    if (percent == lastPercent)
+                        return;
+
+                    lastPercent = percent;
+                    uiHandler?.Post(() => status!.Text = $"Baixando a prévia de {region}: {percent}% ({asset.Name})");
+                }, CancellationToken.None);
+                finishedBytes += asset.Size;
+
+                status!.Text = $"Instalando {asset.Name}...";
+                await Task.Run(() => packManager.InstallAsync(temporaryPath).GetAwaiter().GetResult());
+                installed++;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
+            }
+            finally
+            {
+                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); } catch { /* arquivo temporário */ }
+            }
+        }
+
+        if (installed == 0)
+        {
+            result!.Text = $"Não consegui baixar a prévia ({lastError}). Vou criar o pack no aparelho.";
+            StartRegionBuild(region);
+            return;
+        }
+
+        AppSettings.SetRegionState(new RegionState(region));
+        await LoadCatalogOrInstalledPackAsync();
+        UpdateEngineStatus();
+        result!.Text = $"Prévia de {region} instalada: {installed} de {offer.Assets.Count} pack(s)." +
+            (lastError is null ? "" : $" Falhou em alguns ({lastError}).") +
+            "\nPara melhorar a identificação, amplie o pack com mais imagens em Gerenciar FaunaPacks.";
     }
 
     // Modelo embutido no APK: na primeira abertura é copiado para o armazenamento privado (uma vez só).
@@ -1331,7 +1442,7 @@ public sealed class MainActivity : Activity
             AppSettings.SetRegionState(plan.Next);
 
             if (plan.StartRegion is not null)
-                StartRegionBuild(plan.StartRegion);
+                await StartRegionPackFlowAsync(plan.StartRegion);
         }
         catch (Exception)
         {
