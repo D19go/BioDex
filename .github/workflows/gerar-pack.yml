@@ -1,5 +1,8 @@
 name: Gerar FaunaPack
 
+# O nome da execução leva o estado: serve para saber se o pack de um estado já está sendo produzido.
+run-name: "Pack ${{ inputs.state || inputs.country }}"
+
 # Gera packs de uma região no GitHub, sem depender do celular ou do PC.
 # - Cada classe roda em um job separado (limite de 6 h por job).
 # - Se o tempo acabar antes de completar, o progresso é salvo como artifact e uma nova execução
@@ -9,42 +12,47 @@ on:
   workflow_dispatch:
     inputs:
       country:
-        description: "Código do país (duas letras)"
+        description: "País (2 letras)"
         required: true
         default: "BR"
       state:
-        description: "Estado ou província (vazio = país inteiro)"
+        description: "Estado (vazio = país todo)"
         required: false
-        default: "Paraná"
+        default: "São Paulo"
       percent:
-        description: "Porcentagem das espécies da classe (as mais registradas): 1 a 100"
+        description: "% das espécies (1-100)"
         required: true
         default: "10"
       images_per_species:
-        description: "Imagens usadas no embedding por espécie (1 a 50; só 5 ficam salvas no pack)"
+        description: "Fotos por espécie (1-75)"
         required: true
         default: "20"
       search_pages:
-        description: "Páginas de busca de imagens no GBIF (até 300 ocorrências cada)"
+        description: "Páginas de fotos (1-30)"
         required: true
         default: "10"
       discovery_pages:
-        description: "Páginas de descoberta de espécies no GBIF (até 300 ocorrências cada; 100 = 30 mil ocorrências)"
+        description: "Páginas de descoberta (reserva)"
         required: true
         default: "100"
       resume_run:
-        description: "Interno: execução anterior de onde continuar (deixe vazio)"
+        description: "Interno (deixe vazio)"
         required: false
         default: ""
       chain_index:
-        description: "Interno: quantas continuações já foram feitas (deixe 0)"
+        description: "Interno (deixe 0)"
         required: false
         default: "0"
       publicar:
-        description: "Criar o release com os packs no fim (use não para testes)"
+        description: "Publicar release?"
         type: choice
         options: [sim, nao]
         default: "sim"
+      refazer_vazias:
+        description: "Refazer espécies sem foto?"
+        type: choice
+        options: [nao, sim]
+        default: "nao"
 
 permissions:
   contents: write
@@ -58,7 +66,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        class: [Aves, Mammalia, Reptilia, Amphibia, Actinopterygii]
+        class: [Aves, Mammalia, Reptilia, Amphibia]
     env:
       GH_TOKEN: ${{ github.token }}
       PACK_COUNTRY: ${{ inputs.country }}
@@ -69,6 +77,7 @@ jobs:
       PACK_PAGES: ${{ inputs.search_pages }}
       PACK_DISCOVERY: ${{ inputs.discovery_pages }}
       RESUME_RUN: ${{ inputs.resume_run }}
+      PACK_RETRY_EMPTY: ${{ inputs.refazer_vazias }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -105,6 +114,7 @@ jobs:
             --images "$PACK_IMAGES" \
             --pages "$PACK_PAGES" \
             --discovery-pages "$PACK_DISCOVERY" \
+            --retry-empty "$PACK_RETRY_EMPTY" \
             --model model/bioclip_image.onnx \
             --output "$file" \
             --work work
@@ -160,6 +170,10 @@ jobs:
       CHAIN_INDEX: ${{ inputs.chain_index }}
       PUBLICAR: ${{ inputs.publicar }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
       - uses: actions/download-artifact@v4
         with:
           pattern: status-*
@@ -200,31 +214,56 @@ jobs:
           echo "incomplete=$incomplete" >> "$GITHUB_OUTPUT"
           echo "other=$other" >> "$GITHUB_OUTPUT"
           echo "empty=${empty_list# }" >> "$GITHUB_OUTPUT"
-      - name: Publicar os packs (classes completas)
+      - name: Unificar os packs em um só arquivo
+        id: unificar
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0'
+        run: |
+          shopt -s nullglob
+          files=(packs/*.faunapack)
+          if [ ${#files[@]} -eq 0 ]; then exit 0; fi
+          area="${PACK_STATE:-$PACK_COUNTRY}"
+          file="unificado/FaunaPack-${area// /-}.faunapack"
+          mkdir -p unificado
+          dotnet run --project FaunaPackCli/FaunaPackCli.csproj -c Release -- merge \
+            --name "${area}" --output "$file" "${files[@]}"
+          ls -l unificado >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0'
+        with:
+          name: pack-unificado
+          path: unificado/*.faunapack
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Publicar o pack unificado
         if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR == 'sim'
         env:
           EMPTY: ${{ steps.decidir.outputs.empty }}
         run: |
           shopt -s nullglob
-          files=(packs/*.faunapack)
+          files=(unificado/*.faunapack)
           if [ ${#files[@]} -eq 0 ]; then
             # Nenhuma classe tem registros nesta área: não é erro. Termina com a mensagem no resumo.
             echo "Nenhum pack gerado: as classes pedidas não têm registros nesta área (veja o resultado por classe acima)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          notes="Packs gerados com dados do GBIF. Imagens CC0 ou CC BY; os créditos de cada imagem estão no manifest.json de cada pack."
+          notes="Pack único (aves, mamíferos, répteis e anfíbios) com dados do GBIF; tamanho e peso do Wikidata quando existem. Imagens CC0 ou CC BY; os créditos de cada imagem estão no species.json."
           if [ -n "$EMPTY" ]; then notes="$notes Sem dados no GBIF para esta área: $EMPTY."; fi
           gh release create "packs-${GITHUB_RUN_ID}" "${files[@]}" \
             -R "$GITHUB_REPOSITORY" \
             --title "FaunaPacks ${PACK_STATE:-$PACK_COUNTRY} (${PACK_PERCENT}%)" \
             --notes "$notes"
+      - name: Atualizar o catálogo de packs do app
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR == 'sim'
+        run: bash .github/scripts/atualizar-catalogo.sh
       - name: Pular a publicação (execução de teste)
         if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR != 'sim'
-        run: echo "Publicação desligada (publicar = nao). Os packs ficam nos artifacts pack-*." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "Publicação desligada (publicar = nao). O pack unificado fica no artifact pack-unificado." >> "$GITHUB_STEP_SUMMARY"
       - name: Continuar em uma nova execução
-        if: steps.decidir.outputs.incomplete != '0' && steps.decidir.outputs.other == '0' && fromJSON(inputs.chain_index) < 6
+        if: steps.decidir.outputs.incomplete != '0' && steps.decidir.outputs.other == '0' && fromJSON(inputs.chain_index) < 12
         run: |
           next=$((CHAIN_INDEX + 1))
+          # Pausa antes de continuar: dá tempo do GBIF liberar o limite de requisições.
+          sleep 300
           gh workflow run gerar-pack.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
             -f country="$PACK_COUNTRY" \
             -f state="$PACK_STATE" \
@@ -233,11 +272,12 @@ jobs:
             -f search_pages="$PACK_PAGES" \
             -f discovery_pages="$PACK_DISCOVERY" \
             -f publicar="$PUBLICAR" \
+            -f refazer_vazias=nao \
             -f resume_run="$GITHUB_RUN_ID" \
             -f chain_index="$next"
           echo "Continuação $next disparada a partir da execução $GITHUB_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
       - name: Parar (erro, sem progresso ou limite de continuações)
-        if: steps.decidir.outputs.other != '0' || (steps.decidir.outputs.incomplete != '0' && fromJSON(inputs.chain_index) >= 6)
+        if: steps.decidir.outputs.other != '0' || (steps.decidir.outputs.incomplete != '0' && fromJSON(inputs.chain_index) >= 12)
         run: |
           echo "Não há nova execução automática: veja o resultado por classe acima." >> "$GITHUB_STEP_SUMMARY"
           exit 1
