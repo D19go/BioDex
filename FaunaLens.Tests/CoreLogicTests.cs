@@ -88,6 +88,14 @@ public sealed class CoreLogicTests : IDisposable
     }
 
     [Fact]
+    public void Formatter_ShowsTheBiomesOfTheAnimal()
+    {
+        var species = new Species { Id = "a", CommonName = "Onça-pintada", Biomes = "Pantanal, Cerrado" };
+        var text = ResultFormatter.Format(new[] { new SpeciesMatch(species, 0.90f) });
+        Assert.Contains("Biomas: Pantanal, Cerrado", text);
+    }
+
+    [Fact]
     public void Formatter_PutsSizeAndWeightRightBelowTheSimilarity()
     {
         var species = new Species { Id = "a", CommonName = "Capivara", Height = "60 cm de altura", Weight = "50 kg" };

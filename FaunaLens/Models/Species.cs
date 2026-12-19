@@ -16,6 +16,9 @@ public sealed class Species
     public string Habitat { get; set; } = "";
     public string Curiosities { get; set; } = "";
 
+    // Biomas onde a espécie foi observada (ex.: "Mata Atlântica, Cerrado"). Vazio quando o pack não traz.
+    public string? Biomes { get; set; }
+
     // Dados do documento de pontuação. Zero = ainda não curado (o app usa o padrão de ScoringRules).
     public string Group { get; set; } = "";
     public int Rarity { get; set; }

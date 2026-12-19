@@ -143,6 +143,8 @@ internal static class Program
             Log($"Espécies sem imagens reabertas para nova tentativa: {reopened}.");
         }
 
+        var biomesComplete = await FillMissingBiomesAsync(gbif, catalog.Species, speciesDir, country, state, searchPages, deadline);
+
         var pending = catalog.Species.Where(species => !File.Exists(SpeciesFile(speciesDir, species))).ToList();
         Log($"Progresso: {catalog.Species.Count - pending.Count}/{catalog.Species.Count} espécies; faltam {pending.Count}.");
 
@@ -176,6 +178,13 @@ internal static class Program
         }
 
         var remaining = catalog.Species.Count(species => !File.Exists(SpeciesFile(speciesDir, species)));
+        if (!biomesComplete && remaining == 0)
+        {
+            // Faltam biomas de espécies já prontas (GBIF ocupado): continua depois, antes de fechar o pack.
+            Log("Biomas ainda incompletos: o progresso fica salvo para continuar.");
+            return ExitIncomplete;
+        }
+
         if (remaining > 0)
         {
             Log($"Parcial: {catalog.Species.Count - remaining}/{catalog.Species.Count} espécies processadas.");
@@ -239,6 +248,47 @@ internal static class Program
         return new CatalogState { Target = species.Count, Species = species };
     }
 
+    static string BiomesOf(IEnumerable<GbifOccurrence> occurrences) =>
+        BiomeLocator.Describe(occurrences
+            .Where(o => o.DecimalLatitude is not null && o.DecimalLongitude is not null)
+            .Select(o => (o.DecimalLatitude!.Value, o.DecimalLongitude!.Value)));
+
+    // Packs antigos (salvos antes dos biomas): calcula só os biomas, sem baixar imagem nenhuma.
+    static async Task<bool> FillMissingBiomesAsync(
+        GbifClient gbif, IReadOnlyList<SpeciesInput> catalog, string speciesDir, string country, string state, int searchPages, DateTime deadline)
+    {
+        var filled = 0;
+        foreach (var species in catalog)
+        {
+            if (DateTime.UtcNow > deadline)
+                break;
+            if (!File.Exists(SpeciesFile(speciesDir, species)))
+                continue;
+
+            var saved = LoadSpecies(speciesDir, species);
+            if (saved.Species.Biomes is not null || saved.References.Count == 0)
+                continue;
+
+            try
+            {
+                var candidates = await gbif.SearchImagesAsync(
+                    species.ScientificName, country, state, Math.Min(searchPages, 5), CancellationToken.None, null, species.GbifTaxonKey);
+                saved.Species.Biomes = BiomesOf(candidates);
+                SaveSpecies(speciesDir, saved);
+                filled++;
+            }
+            catch (HttpRequestException ex) when (IsGbifBusy(ex))
+            {
+                Log($"GBIF ocupado ({(int?)ex.StatusCode}) ao calcular biomas: o restante fica para a próxima execução.");
+                return false;
+            }
+        }
+
+        if (filled > 0)
+            Log($"Biomas calculados para {filled} espécies já prontas.");
+        return true;
+    }
+
     static async Task<PackSpecies> CollectAsync(
         GbifClient gbif,
         ImageEncoder encoder,
@@ -255,6 +305,9 @@ internal static class Program
 
         var candidates = await gbif.SearchImagesAsync(
             species.ScientificName, country, state, searchPages, CancellationToken.None, null, species.GbifTaxonKey);
+
+        // Biomas pelas coordenadas das observações (com o polígono oficial do IBGE).
+        species.Biomes = BiomesOf(candidates);
 
         var usedMedia = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var usedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

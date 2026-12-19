@@ -38,7 +38,8 @@ public static class ResultFormatter
             ("Tamanho", best.Species.Height),
             ("Peso", best.Species.Weight),
             ("Dieta", best.Species.Diet),
-            ("Habitat", best.Species.Habitat)
+            ("Habitat", best.Species.Habitat),
+            ("Biomas", best.Species.Biomes ?? "")
         }.Where(x => !string.IsNullOrWhiteSpace(x.Value));
 
         foreach (var (label, value) in fields) sb.AppendLine($"{label}: {value}");
