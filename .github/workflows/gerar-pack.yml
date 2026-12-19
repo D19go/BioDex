@@ -242,6 +242,9 @@ jobs:
             -R "$GITHUB_REPOSITORY" \
             --title "FaunaPacks ${PACK_STATE:-$PACK_COUNTRY} (${PACK_PERCENT}%)" \
             --notes "$notes"
+      - name: Atualizar o catálogo de packs do app
+        if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR == 'sim'
+        run: bash .github/scripts/atualizar-catalogo.sh
       - name: Pular a publicação (execução de teste)
         if: steps.decidir.outputs.incomplete == '0' && steps.decidir.outputs.other == '0' && env.PUBLICAR != 'sim'
         run: echo "Publicação desligada (publicar = nao). O pack unificado fica no artifact pack-unificado." >> "$GITHUB_STEP_SUMMARY"
