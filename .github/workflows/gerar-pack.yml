@@ -241,12 +241,16 @@ jobs:
         run: |
           shopt -s nullglob
           files=(unificado/*.faunapack)
+          if [ ${#files[@]} -gt 0 ]; then
+            # Também publica um pack por grupo (Aves, Mammalia, Reptilia, Amphibia) para o usuário escolher no app.
+            files+=(packs/*.faunapack)
+          fi
           if [ ${#files[@]} -eq 0 ]; then
             # Nenhuma classe tem registros nesta área: não é erro. Termina com a mensagem no resumo.
             echo "Nenhum pack gerado: as classes pedidas não têm registros nesta área (veja o resultado por classe acima)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          notes="Pack único (aves, mamíferos, répteis e anfíbios) com dados do GBIF; tamanho e peso do Wikidata quando existem. Imagens CC0 ou CC BY; os créditos de cada imagem estão no species.json."
+          notes="Pack completo (FaunaPack-*) e um pack por grupo (aves, mamíferos, répteis, anfíbios) com dados do GBIF; tamanho e peso do Wikidata quando existem. Imagens CC0 ou CC BY; os créditos de cada imagem estão no species.json."
           if [ -n "$EMPTY" ]; then notes="$notes Sem dados no GBIF para esta área: $EMPTY."; fi
           gh release create "packs-${GITHUB_RUN_ID}" "${files[@]}" \
             -R "$GITHUB_REPOSITORY" \
