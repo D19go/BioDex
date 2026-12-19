@@ -7,15 +7,53 @@ permissions:
 jobs:
   biomas:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - name: Listar a pasta de biomas do IBGE
+      - name: Gerar os polígonos de biomas simplificados
         run: |
+          pip install --quiet pyshp shapely
           base="https://geoftp.ibge.gov.br/informacoes_ambientais/estudos_ambientais/biomas/vetores/"
-          curl -sSL --max-time 60 "$base" | grep -oE 'href="[^"]+"' | head -40 || true
-          echo "--- tentativa de baixar"
-          for f in Biomas_250mil.zip Biomas250mil.zip Biomas_5000mil.zip Biomas5000mil.zip; do
-            code=$(curl -sSL --max-time 120 -o "/tmp/$f" -w "%{http_code} %{size_download}" "$base$f" || echo falhou)
-            echo "$f -> $code"
-          done
-          ls -l /tmp/*.zip 2>/dev/null || true
+          mkdir -p /tmp/ibge && cd /tmp/ibge
+          curl -sSL --max-time 300 -o b.zip "${base}Biomas_250mil.zip"
+          unzip -q -o b.zip
+          ls -l
+          cat > /tmp/gerar.py <<'PY'
+          import glob, json, gzip, base64, shapefile
+          from shapely.geometry import shape, mapping
+          shp = glob.glob("/tmp/ibge/**/*.shp", recursive=True)[0]
+          print("SHP:", shp)
+          r = shapefile.Reader(shp, encoding="utf-8")
+          fields = [f[0] for f in r.fields[1:]]
+          print("CAMPOS:", fields)
+          out = {}
+          for sr in r.shapeRecords():
+              rec = dict(zip(fields, sr.record))
+              name = None
+              for k in fields:
+                  if k.lower() in ("bioma", "nome", "nm_bioma", "name", "biome"):
+                      name = str(rec[k]); break
+              if name is None:
+                  name = str([v for v in rec.values() if isinstance(v, str)][0])
+              print("REGISTRO:", name, {k: rec[k] for k in fields if not isinstance(rec[k], float)})
+              geom = shape(sr.shape.__geo_interface__).simplify(0.01, preserve_topology=True)
+              out.setdefault(name, []).append(geom)
+          def rnd(c): return [round(x, 3) for x in c]
+          result = []
+          for name, geoms in out.items():
+              polys = []
+              for g in geoms:
+                  parts = g.geoms if g.geom_type == "MultiPolygon" else [g]
+                  for p in parts:
+                      if p.is_empty or p.area < 0.0005: continue
+                      polys.append([[rnd(c) for c in p.exterior.coords]] + [[rnd(c) for c in h.coords] for h in p.interiors])
+              result.append({"nome": name, "poligonos": polys})
+          raw = json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+          gz = gzip.compress(raw, 9)
+          print("TAMANHO json", len(raw), "gz", len(gz), "biomas", [(b["nome"], len(b["poligonos"])) for b in result])
+          b64 = base64.b64encode(gz).decode()
+          print("B64INICIO")
+          for i in range(0, len(b64), 4000): print("B64:" + b64[i:i+4000])
+          print("B64FIM")
+          PY
+          sed -i 's/^          //' /tmp/gerar.py
+          python3 /tmp/gerar.py
