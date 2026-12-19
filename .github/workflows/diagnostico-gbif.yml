@@ -1,0 +1,33 @@
+name: Diagnóstico GBIF (temporário)
+on:
+  push:
+    paths: ['.github/diag/**']
+permissions:
+  contents: read
+jobs:
+  contagem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Espécies por estado e classe
+        run: |
+          base="https://api.gbif.org/v1/occurrence/search"
+          obs="&basisOfRecord=HUMAN_OBSERVATION&basisOfRecord=MACHINE_OBSERVATION"
+          lic="&license=CC0_1_0&license=CC_BY_4_0"
+          count() { # url
+            for i in 1 2 3 4 5; do
+              r=$(curl -s --max-time 60 "$1") && n=$(echo "$r" | jq -r '.facets[0].counts|length' 2>/dev/null) && [ -n "$n" ] && { echo "$n"; return; }
+              sleep $((i*10))
+            done; echo "ERR"
+          }
+          echo "ESTADO|GRUPO|A_obs_semlicenca|B_obs_licenca|C_tudo_licenca"
+          for st in "São Paulo" "Santa Catarina" "Paraná" "Rio Grande do Sul" "Rio de Janeiro" "Minas Gerais" "Espírito Santo" "Bahia" "Pernambuco" "Ceará" "Paraíba" "Rio Grande do Norte" "Piauí" "Maranhão" "Pará" "Amazonas" "Mato Grosso" "Mato Grosso do Sul" "Goiás" "Alagoas"; do
+            s=$(jq -rn --arg s "$st" '$s|@uri')
+            for g in "Aves|classKey=212" "Mamiferos|classKey=359" "Anfibios|classKey=131" "Repteis|classKey=11592253&classKey=11418114&classKey=11493978"; do
+              name=${g%%|*}; k=${g#*|}
+              common="${base}?country=BR&stateProvince=$s&kingdom=Animalia&$k&mediaType=StillImage&occurrenceStatus=present&limit=0&facet=speciesKey&facetLimit=3000"
+              a=$(count "${common}${obs}"); b=$(count "${common}${obs}${lic}"); c=$(count "${common}${lic}")
+              echo "$st|$name|$a|$b|$c"
+              sleep 1
+            done
+          done
