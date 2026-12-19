@@ -14,19 +14,27 @@ public static class PackPreviewDownloader
     }
 
     // Null quando não há prévia da região ou quando não foi possível consultar (sem internet, limite da API...).
+    // Primeiro o catálogo (download comum); se ele não existir ou não tiver a região, a lista de releases da API.
     public static async Task<PackPreviewOffer?> FindAsync(string region, CancellationToken cancellationToken)
     {
-        try
+        foreach (var url in new[] { PackPreviewCatalog.CatalogUrl, PackPreviewCatalog.ReleasesUrl })
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            var json = await Http.GetStringAsync(PackPreviewCatalog.ReleasesUrl, timeout.Token);
-            return PackPreviewCatalog.FindForRegion(json, region);
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                var json = await Http.GetStringAsync(url, timeout.Token);
+                var offer = PackPreviewCatalog.FindForRegion(json, region);
+                if (offer is not null)
+                    return offer;
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Tenta a próxima fonte.
+            }
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
+
+        return null;
     }
 
     // Baixa um arquivo para o caminho informado, avisando o total já baixado.

@@ -1,0 +1,17 @@
+name: Atualizar catálogo de packs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  catalogo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publicar o catálogo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/atualizar-catalogo.sh

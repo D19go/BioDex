@@ -15,7 +15,9 @@ public sealed record PackPreviewOffer(string Tag, string Title, IReadOnlyList<Pa
 // As releases "packs-<execução>" são criadas pelo gerador de packs com o título "FaunaPacks <região> (<percentual>%)".
 public static class PackPreviewCatalog
 {
-    public const string ReleasesUrl = "https://api.github.com/repos/D19go/BioDex/releases?per_page=50";
+    // Catálogo publicado pelo gerador (download comum, sem limite de API). A API de releases fica como segunda opção.
+    public const string CatalogUrl = "https://github.com/D19go/BioDex/releases/download/catalogo-packs/catalogo.json";
+    public const string ReleasesUrl = "https://api.github.com/repos/D19go/BioDex/releases?per_page=100";
     const string TagPrefix = "packs-";
     const string TitlePrefix = "FaunaPacks ";
 
