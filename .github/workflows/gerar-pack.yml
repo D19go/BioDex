@@ -1,5 +1,8 @@
 name: Gerar FaunaPack
 
+# O nome da execução leva o estado: serve para saber se o pack de um estado já está sendo produzido.
+run-name: "Pack ${{ inputs.state || inputs.country }}"
+
 # Gera packs de uma região no GitHub, sem depender do celular ou do PC.
 # - Cada classe roda em um job separado (limite de 6 h por job).
 # - Se o tempo acabar antes de completar, o progresso é salvo como artifact e uma nova execução
