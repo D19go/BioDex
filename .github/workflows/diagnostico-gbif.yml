@@ -1,0 +1,25 @@
+name: Diagnóstico GBIF (temporário)
+on:
+  push:
+    paths: ['.github/diag/**']
+permissions:
+  contents: read
+jobs:
+  amostra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Licença do registro x licença da mídia
+        run: |
+          base="https://api.gbif.org/v1/occurrence/search"
+          for sp in "Phacellodomus rufifrons" "Tangara desmaresti" "Conopophaga melanops" "Xenodon merremii" "Spilotes pullatus"; do
+            q=$(jq -rn --arg s "$sp" '$s|@uri')
+            url="${base}?country=BR&stateProvince=Esp%C3%ADrito%20Santo&scientificName=${q}&mediaType=StillImage&occurrenceStatus=present&basisOfRecord=HUMAN_OBSERVATION&basisOfRecord=MACHINE_OBSERVATION&license=CC0_1_0&license=CC_BY_4_0&limit=300"
+            r=$(curl -s --max-time 60 "$url")
+            echo "== $sp: registros com licença aberta = $(echo "$r" | jq .count)"
+            echo "$r" | jq -r '[.results[]|.license as $rl|.media[]?|{rec:$rl, media:(.license//"sem"), tipo:(.type//"?")}]|group_by([.rec,.media,.tipo])|.[]|"\(.[0].rec) | mídia \(.[0].media) | \(.[0].tipo) | \(length)"'
+            url2="${base}?country=BR&stateProvince=Esp%C3%ADrito%20Santo&scientificName=${q}&mediaType=StillImage&occurrenceStatus=present&limit=300"
+            r2=$(curl -s --max-time 60 "$url2")
+            echo "   sem filtro de licença: $(echo "$r2" | jq .count) registros; licenças dos registros:"
+            echo "$r2" | jq -r '[.results[].license]|group_by(.)|.[]|"      \(.[0]) = \(length)"'
+          done
