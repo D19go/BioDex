@@ -56,19 +56,6 @@ public static class CrashLog
         text.AppendLine("== DETALHES TÉCNICOS ==");
         text.AppendLine(ex.ToString());
         text.AppendLine();
-        text.AppendLine("== ESTADO DA CRIAÇÃO DE PACK ==");
-        try
-        {
-            var state = PackBuildStateStore.Load(FileSystem.PackBuildStatePath);
-            text.AppendLine($"Status: {state.Status} · {state.Percent}% · pack \"{state.PackName}\"");
-            text.AppendLine("Últimas linhas do registro:");
-            foreach (var line in state.Log.TakeLast(40))
-                text.AppendLine(line);
-        }
-        catch (Exception stateError)
-        {
-            text.AppendLine($"(não foi possível ler: {stateError.Message})");
-        }
 
         return text.ToString();
     }

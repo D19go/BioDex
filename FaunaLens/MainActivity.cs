@@ -107,9 +107,9 @@ public sealed class MainActivity : Activity
         new AlertDialog.Builder(this)
             .SetTitle("Bem-vindo ao Biodex")
             .SetMessage("A identificação funciona offline: a IA já vem dentro do app.\n\n"
-                + "Para escolher o FaunaPack da sua região (50 espécies, 20 fotos por espécie no embedding), o Biodex pode usar sua "
+                + "Para escolher o FaunaPack da sua região (baixado pronto, sem precisar criar nada), o Biodex pode usar sua "
                 + "localização aproximada, só para descobrir o estado. Ela não é guardada nem enviada.\n\n"
-                + "Você também pode criar o pack depois, em Gerenciar FaunaPacks.")
+                + "Você também pode importar o pack depois, pelo menu.")
             .SetPositiveButton("Usar minha localização", (_, _) =>
             {
                 FirstRunPermissions.MarkDone(this);
@@ -135,7 +135,7 @@ public sealed class MainActivity : Activity
 
         if (region is null)
         {
-            result!.Text = "Não consegui identificar sua região. Crie o FaunaPack da sua região em Gerenciar FaunaPacks.";
+            result!.Text = "Não consegui identificar sua região. Importe o FaunaPack da sua região pelo menu.";
             return;
         }
 
@@ -144,7 +144,7 @@ public sealed class MainActivity : Activity
         await StartRegionPackFlowAsync(region);
     }
 
-    // Antes de criar o pack da região no aparelho (demorado), oferece a prévia já pronta, se existir.
+    // Procura o pack pronto da região (publicado no GitHub) e oferece o download, por grupo de animais.
     async Task StartRegionPackFlowAsync(string region)
     {
         status!.Text = $"Procurando uma prévia do pack de {region}...";
@@ -152,7 +152,7 @@ public sealed class MainActivity : Activity
         if (offer is null)
         {
             UpdateEngineStatus();
-            StartRegionBuild(region);
+            result!.Text = $"Ainda não existe um pack pronto para {region}. Quando ele for publicado, o app oferece o download.";
             return;
         }
 
@@ -184,18 +184,12 @@ public sealed class MainActivity : Activity
         }
 
         UpdateEngineStatus();
-        if (choice == PreviewChoice.Build)
-        {
-            StartRegionBuild(region);
-            return;
-        }
-
-        // "Agora não": não pergunta de novo para esta região; o pack pode ser criado em Gerenciar FaunaPacks.
+        // "Agora não": não pergunta de novo para esta região; o pack pode ser importado pelo menu.
         AppSettings.SetRegionState(new RegionState(region));
-        result!.Text = $"Tudo bem. Você pode criar ou importar o pack de {region} quando quiser, em Gerenciar FaunaPacks.";
+        result!.Text = $"Tudo bem. Você pode importar o pack de {region} quando quiser, pelo menu.";
     }
 
-    enum PreviewChoice { Download, Build, Skip }
+    enum PreviewChoice { Download, Skip }
 
     Task<(PreviewChoice, PackPreviewOffer?)> AskPreviewAsync(string region, IReadOnlyList<PackPreviewOffer> options)
     {
@@ -210,8 +204,7 @@ public sealed class MainActivity : Activity
         new AlertDialog.Builder(this)
             .SetTitle($"O pack de {region} já existe")
             .SetItems(labels, (_, args) => source.TrySetResult((PreviewChoice.Download, options[args.Which])))
-            .SetNegativeButton("Criar no aparelho", (_, _) => source.TrySetResult((PreviewChoice.Build, null)))
-            .SetNeutralButton("Agora não", (_, _) => source.TrySetResult((PreviewChoice.Skip, null)))
+            .SetNegativeButton("Agora não", (_, _) => source.TrySetResult((PreviewChoice.Skip, null)))
             .SetOnCancelListener(new CancelListener(() => source.TrySetResult((PreviewChoice.Skip, null))))
             .Show();
         return source.Task;
@@ -265,8 +258,8 @@ public sealed class MainActivity : Activity
 
         if (installed == 0)
         {
-            result!.Text = $"Não consegui baixar a prévia ({lastError}). Vou criar o pack no aparelho.";
-            StartRegionBuild(region);
+            UpdateEngineStatus();
+            result!.Text = $"Não consegui baixar o pack ({lastError}). Verifique a conexão e tente de novo pelo menu.";
             return;
         }
 
@@ -277,8 +270,7 @@ public sealed class MainActivity : Activity
             ? $"\nPacks repetidos removidos: {string.Join(", ", packManager.LastRemovedRedundant)}."
             : "";
         result!.Text = $"Pack de {region} ({offer.Title}) instalado: {installed} de {offer.Assets.Count} arquivo(s)." + removedNote +
-            (lastError is null ? "" : $" Falhou em alguns ({lastError}).") +
-            "\nPara melhorar a identificação, amplie o pack com mais imagens em Gerenciar FaunaPacks.";
+            (lastError is null ? "" : $" Falhou em alguns ({lastError}).");
     }
 
     // Modelo embutido no APK: na primeira abertura é copiado para o armazenamento privado (uma vez só).
@@ -300,9 +292,6 @@ public sealed class MainActivity : Activity
 
     async Task StartupAsync()
     {
-        // Criação de pack que o Android encerrou: retoma do checkpoint salvo.
-        await Task.Run(() => PackBuildLauncher.ResumeIfInterrupted(this));
-
         status!.Text = "Verificando os FaunaPacks instalados...";
         await EnforcePackImageLimitAsync();
 
@@ -330,8 +319,6 @@ public sealed class MainActivity : Activity
         }
         RefreshDownloadState();
         StartDownloadPolling();
-        CheckPackBuildResult();
-
         // Antes do fim da inicialização, quem carrega o pack e verifica a região é a própria inicialização.
         if (startupFinished)
         {
@@ -435,8 +422,7 @@ public sealed class MainActivity : Activity
         downloadModelButton!.Enabled = true;
 
         // O download terminou em segundo plano: carrega o modelo sem exigir reiniciar o app.
-        if (engine?.IsReady != true && !engineLoading && !engineLoadFailed && File.Exists(FileSystem.ModelPath)
-            && !PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
+        if (engine?.IsReady != true && !engineLoading && !engineLoadFailed && File.Exists(FileSystem.ModelPath))
         {
             _ = InitializeEngineAsync();
             return;
@@ -669,10 +655,6 @@ public sealed class MainActivity : Activity
         var managePackButton = new Button(this) { Text = "📚 Gerenciar FaunaPacks" };
         managePackButton.Click += (_, _) => StartManagePacks();
         drawerContent.AddView(managePackButton);
-
-        var createPackButton = new Button(this) { Text = "🧭 Criar FaunaPack por região" };
-        createPackButton.Click += (_, _) => StartPackBuilder();
-        drawerContent.AddView(createPackButton);
 
         AddSection(drawerContent, "BioCLIP offline");
         downloadModelButton = new Button(this) { Text = "Baixar BioCLIP offline" };
@@ -1188,7 +1170,7 @@ public sealed class MainActivity : Activity
             : "BioCLIP offline não instalado. Toque em “Baixar BioCLIP offline”.";
 
         var packStatus = installedPacks.Count == 0
-            ? "Nenhum FaunaPack ativo. Crie um em “Criar FaunaPack por região” ou importe um .faunapack."
+            ? "Nenhum FaunaPack ativo. Importe um .faunapack pelo menu."
             : $"FaunaPacks ativos: {installedPacks.Count} ({catalog.Count} espécies). Marque ou desmarque em “Gerenciar FaunaPacks”.";
 
         status!.Text = modelStatus + "\n" + packStatus;
@@ -1226,7 +1208,7 @@ public sealed class MainActivity : Activity
             if (grantResults.Length > 0 && grantResults[0] == Permission.Granted)
                 _ = StartFirstRunPackAsync();
             else
-                result!.Text = "Sem localização, você pode criar o FaunaPack da sua região em Gerenciar FaunaPacks.";
+                result!.Text = "Sem localização, você pode importar o FaunaPack da sua região pelo menu.";
             return;
         }
 
@@ -1281,49 +1263,6 @@ public sealed class MainActivity : Activity
             StartForegroundService(intent);
         else
             StartService(intent);
-    }
-
-    void StartPackBuilder()
-    {
-        // A criação roda em segundo plano e carrega o próprio BioCLIP. Libera o desta tela para não manter dois na memória.
-        engine?.Dispose();
-        engine = null;
-        StartActivity(new Intent(this, typeof(PackBuilderActivity)));
-    }
-
-    void StartPackUpdate(string directory)
-    {
-        if (PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
-        {
-            result!.Text = "Já existe um FaunaPack sendo criado. Aguarde terminar ou cancele pela tela de criação.";
-            return;
-        }
-
-        engine?.Dispose();
-        engine = null;
-        var intent = new Intent(this, typeof(PackBuilderActivity));
-        intent.PutExtra(PackBuilderActivity.ExtraUpdatePackDirectory, directory);
-        StartActivity(intent);
-    }
-
-    // Mostra uma única vez o resultado de uma criação feita em segundo plano e recarrega o pack, se foi criado.
-    void CheckPackBuildResult()
-    {
-        var state = PackBuildStateStore.Load(FileSystem.PackBuildStatePath);
-        if (state.Acknowledged || !state.IsFinished)
-            return;
-
-        PackBuildStateStore.Acknowledge(FileSystem.PackBuildStatePath);
-        if (state.Status == "completed")
-        {
-            result!.Text = $"FaunaPack \"{state.PackName}\" pronto: {state.ResultSpeciesCount} espécies.";
-            _ = ReloadPackAsync();
-            return;
-        }
-
-        result!.Text = state.Status == "failed"
-            ? $"A criação do FaunaPack falhou: {state.Error}"
-            : "Criação do FaunaPack cancelada.";
     }
 
     async Task ReloadPackAsync()
@@ -1461,10 +1400,9 @@ public sealed class MainActivity : Activity
             }
 
             var installedRegions = (await packManager.ListAsync()).Select(pack => pack.Region).ToList();
-            var buildActive = PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow);
             var modelReady = File.Exists(FileSystem.ModelPath);
 
-            var plan = RegionPackPlanner.Plan(AppSettings.GetRegionState(), detected, installedRegions, buildActive, modelReady);
+            var plan = RegionPackPlanner.Plan(AppSettings.GetRegionState(), detected, installedRegions, false, modelReady);
             AppSettings.SetRegionState(plan.Next);
 
             if (plan.StartRegion is not null)
@@ -1478,24 +1416,6 @@ public sealed class MainActivity : Activity
         {
             regionCheckRunning = false;
         }
-    }
-
-    void StartRegionBuild(string region)
-    {
-        // Como na tela de criação, libera o BioCLIP desta tela: o serviço carrega o próprio.
-        engine?.Dispose();
-        engine = null;
-
-        RequestNotificationPermissionIfNeeded();
-        // Região automática: 50 espécies, 20 fotos no embedding por espécie (5 guardadas).
-        PackBuildLauncher.Start(this, new PackBuildOptions
-        {
-            PackName = $"Animais - {region}",
-            StateProvince = region,
-            MaxSpecies = 50,
-            ImagesPerSpecies = PackGrowthPolicy.AutoRegionImagesPerSpecies
-        }.Normalized());
-        result!.Text = $"Mudança de região detectada: criando um FaunaPack de {region} em segundo plano. Acompanhe pela notificação.";
     }
 
     void OnThemeSelected(int position)
@@ -1574,15 +1494,6 @@ public sealed class MainActivity : Activity
         // Alguns apps de câmera devolvem "cancelado" mesmo com a foto salva; por isso a câmera é verificada pelo arquivo.
         if (resultCode != Result.Ok && requestCode != CameraRequest)
             return;
-
-        // A tela de gerenciamento devolve OK só quando o usuário pede para atualizar um pack.
-        if (requestCode == ManagePacksRequest)
-        {
-            var directory = data?.GetStringExtra(PackBuilderActivity.ExtraUpdatePackDirectory);
-            if (!string.IsNullOrWhiteSpace(directory))
-                StartPackUpdate(directory);
-            return;
-        }
 
         if (requestCode == ModelRequest && data?.Data is not null)
         {
