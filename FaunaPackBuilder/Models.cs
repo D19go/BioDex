@@ -12,6 +12,9 @@ public sealed class SpeciesInput
     public string Diet { get; set; } = "";
     public string Habitat { get; set; } = "";
     public string Curiosities { get; set; } = "";
+
+    // Biomas onde a espécie foi observada (ex.: "Mata Atlântica, Cerrado"). Null = ainda não calculado; "" = sem coordenadas.
+    public string? Biomes { get; set; }
     public long GbifTaxonKey { get; set; }
 
     // Dados do documento de pontuação. Zero = ainda não curado.
@@ -110,6 +113,12 @@ public sealed class GbifOccurrence
 
     [JsonPropertyName("datasetName")]
     public string? DatasetName { get; set; }
+
+    [JsonPropertyName("decimalLatitude")]
+    public double? DecimalLatitude { get; set; }
+
+    [JsonPropertyName("decimalLongitude")]
+    public double? DecimalLongitude { get; set; }
 
     [JsonPropertyName("publisher")]
     public string? Publisher { get; set; }

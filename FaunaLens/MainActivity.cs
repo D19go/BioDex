@@ -22,7 +22,6 @@ public sealed class MainActivity : Activity
     const int PermissionRequest = 4102;
     const int GalleryRequest = 4104;
     const int PackRequest = 4105;
-    const int NotificationPermissionRequest = 4106;
     const int ManagePacksRequest = 4107;
     const int FirstRunLocationRequest = 4311;
     static readonly TimeSpan RegionCheckInterval = TimeSpan.FromMinutes(10);
@@ -62,6 +61,10 @@ public sealed class MainActivity : Activity
     bool engineLoading;
     bool engineLoadFailed;
     bool startupFinished;
+    // Estado do modelo embutido: preparando (copia/carrega na primeira abertura) ou com problema (mensagem para o usuário).
+    bool modelPreparing = true;
+    string? modelProblem;
+    Button? avatarButton;
     bool regionCheckRunning;
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -85,9 +88,9 @@ public sealed class MainActivity : Activity
         new AlertDialog.Builder(this)
             .SetTitle("Bem-vindo ao Biodex")
             .SetMessage("A identificação funciona offline: a IA já vem dentro do app.\n\n"
-                + "Para escolher o FaunaPack da sua região (50 espécies, 20 fotos por espécie no embedding), o Biodex pode usar sua "
+                + "Para escolher o FaunaPack da sua região (baixado pronto, sem precisar criar nada), o Biodex pode usar sua "
                 + "localização aproximada, só para descobrir o estado. Ela não é guardada nem enviada.\n\n"
-                + "Você também pode criar o pack depois, em Gerenciar FaunaPacks.")
+                + "Você também pode importar o pack depois, pelo menu.")
             .SetPositiveButton("Usar minha localização", (_, _) =>
             {
                 FirstRunPermissions.MarkDone(this);
@@ -113,20 +116,155 @@ public sealed class MainActivity : Activity
 
         if (region is null)
         {
-            result!.Text = "Não consegui identificar sua região. Crie o FaunaPack da sua região em Gerenciar FaunaPacks.";
+            result!.Text = "Não consegui identificar sua região. Importe o FaunaPack da sua região pelo menu.";
             return;
         }
 
         AppSettings.SetAutoRegionEnabled(true);
         AppSettings.SetRegionState(new RegionState(region));
-        StartRegionBuild(region);
+        await StartRegionPackFlowAsync(region);
+    }
+
+    // Procura o pack pronto da região (publicado no GitHub) e oferece o download, por grupo de animais.
+    async Task StartRegionPackFlowAsync(string region)
+    {
+        status!.Text = $"Procurando uma prévia do pack de {region}...";
+        var offer = await PackPreviewDownloader.FindAsync(region, CancellationToken.None);
+        if (offer is null)
+        {
+            UpdateEngineStatus();
+            result!.Text = $"Ainda não existe um pack pronto para {region}. Quando ele for publicado, o app oferece o download.";
+            return;
+        }
+
+        var installedGroups = new HashSet<string>();
+        try
+        {
+            foreach (var pack in await packManager.ListAsync())
+            {
+                var (group, packRegion) = PackGroups.OfPackName(pack.PackName);
+                if (BrazilRegions.Same(packRegion, region) || BrazilRegions.Same(pack.Region ?? "", region))
+                    installedGroups.Add(group);
+            }
+        }
+        catch { /* sem a lista, oferece tudo */ }
+
+        var options = offer.GroupOptions(installedGroups);
+        if (options.Count == 0)
+        {
+            UpdateEngineStatus();
+            result!.Text = $"O pack de {region} já está instalado.";
+            return;
+        }
+
+        var (choice, chosen) = await AskPreviewAsync(region, options);
+        if (choice == PreviewChoice.Download && chosen is not null)
+        {
+            await DownloadPreviewAsync(region, chosen);
+            return;
+        }
+
+        UpdateEngineStatus();
+        // "Agora não": não pergunta de novo para esta região; o pack pode ser importado pelo menu.
+        AppSettings.SetRegionState(new RegionState(region));
+        result!.Text = $"Tudo bem. Você pode importar o pack de {region} quando quiser, pelo menu.";
+    }
+
+    enum PreviewChoice { Download, Skip }
+
+    Task<(PreviewChoice, PackPreviewOffer?)> AskPreviewAsync(string region, IReadOnlyList<PackPreviewOffer> options)
+    {
+        var source = new TaskCompletionSource<(PreviewChoice, PackPreviewOffer?)>();
+        var labels = options.Select(option =>
+        {
+            var megabytes = option.TotalBytes / 1024d / 1024d;
+            var name = option.Title == PackGroups.All ? "TODOS" : option.Title.ToUpperInvariant();
+            return $"{name} – cerca de {megabytes:0} MB";
+        }).ToArray();
+
+        new AlertDialog.Builder(this)
+            .SetTitle($"O pack de {region} já existe")
+            .SetItems(labels, (_, args) => source.TrySetResult((PreviewChoice.Download, options[args.Which])))
+            .SetNegativeButton("Agora não", (_, _) => source.TrySetResult((PreviewChoice.Skip, null)))
+            .SetOnCancelListener(new CancelListener(() => source.TrySetResult((PreviewChoice.Skip, null))))
+            .Show();
+        return source.Task;
+    }
+
+    sealed class CancelListener : Java.Lang.Object, IDialogInterfaceOnCancelListener
+    {
+        readonly Action action;
+        public CancelListener(Action action) => this.action = action;
+        public void OnCancel(IDialogInterface? dialog) => action();
+    }
+
+    // Baixa e instala os packs da prévia, um por vez. Se nada der certo, cria o pack no aparelho como antes.
+    async Task DownloadPreviewAsync(string region, PackPreviewOffer offer)
+    {
+        Directory.CreateDirectory(FileSystem.PackDirectory);
+        var installed = 0;
+        string? lastError = null;
+        long finishedBytes = 0;
+        var lastPercent = -1;
+
+        foreach (var asset in offer.Assets)
+        {
+            var temporaryPath = System.IO.Path.Combine(FileSystem.Root, $"preview_{Guid.NewGuid():N}.install");
+            try
+            {
+                await PackPreviewDownloader.DownloadAsync(asset, temporaryPath, bytes =>
+                {
+                    var percent = offer.TotalBytes > 0 ? (int)((finishedBytes + bytes) * 100 / offer.TotalBytes) : 0;
+                    if (percent == lastPercent)
+                        return;
+
+                    lastPercent = percent;
+                    uiHandler?.Post(() => status!.Text = $"Baixando a prévia de {region}: {percent}% ({asset.Name})");
+                }, CancellationToken.None);
+                finishedBytes += asset.Size;
+
+                status!.Text = $"Instalando {asset.Name}...";
+                await Task.Run(() => packManager.InstallAsync(temporaryPath).GetAwaiter().GetResult());
+                installed++;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
+            }
+            finally
+            {
+                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); } catch { /* arquivo temporário */ }
+            }
+        }
+
+        if (installed == 0)
+        {
+            UpdateEngineStatus();
+            result!.Text = $"Não consegui baixar o pack ({lastError}). Verifique a conexão e tente de novo pelo menu.";
+            return;
+        }
+
+        AppSettings.SetRegionState(new RegionState(region));
+        await LoadCatalogOrInstalledPackAsync();
+        UpdateEngineStatus();
+        var removedNote = packManager.LastRemovedRedundant.Count > 0
+            ? $"\nPacks repetidos removidos: {string.Join(", ", packManager.LastRemovedRedundant)}."
+            : "";
+        result!.Text = $"Pack de {region} ({offer.Title}) instalado: {installed} de {offer.Assets.Count} arquivo(s)." + removedNote +
+            (lastError is null ? "" : $" Falhou em alguns ({lastError}).");
     }
 
     // Modelo embutido no APK: na primeira abertura é copiado para o armazenamento privado (uma vez só).
     async Task EnsureBundledModelAsync()
     {
-        if (File.Exists(FileSystem.ModelPath) || !EmbeddedModel.IsBundled(this))
+        if (File.Exists(FileSystem.ModelPath))
             return;
+
+        if (!EmbeddedModel.IsBundled(this))
+        {
+            modelProblem = "A IA offline não veio dentro deste APK. Instale a versão mais recente do app.";
+            return;
+        }
 
         status!.Text = "Preparando a IA offline pela primeira vez...";
         try
@@ -135,22 +273,29 @@ public sealed class MainActivity : Activity
         }
         catch (Exception ex)
         {
-            result!.Text = "Não consegui preparar a IA offline: " + ex.Message;
+            modelProblem = "Não consegui preparar a IA offline: " + ex.Message;
         }
     }
 
     async Task StartupAsync()
     {
-        // Criação de pack que o Android encerrou: retoma do checkpoint salvo.
-        await Task.Run(() => PackBuildLauncher.ResumeIfInterrupted(this));
+        try
+        {
+            // A IA vem primeiro: sem ela a identificação não funciona, e o status só diz "indisponível" se falhar de verdade.
+            await EnsureBundledModelAsync();
+            await InitializeEngineAsync();
+        }
+        finally
+        {
+            modelPreparing = false;
+        }
 
         status!.Text = "Verificando os FaunaPacks instalados...";
         await EnforcePackImageLimitAsync();
 
         status!.Text = "Carregando catálogo de espécies...";
         await LoadCatalogOrInstalledPackAsync();
-        await EnsureBundledModelAsync();
-        await InitializeEngineAsync();
+        UpdateEngineStatus();
         startupFinished = true;
         _ = CheckRegionPacksAsync();
     }
@@ -159,8 +304,6 @@ public sealed class MainActivity : Activity
     {
         base.OnResume();
         RefreshPoints();
-
-        CheckPackBuildResult();
 
         // Antes do fim da inicialização, quem carrega o pack e verifica a região é a própria inicialização.
         if (startupFinished)
@@ -186,12 +329,13 @@ public sealed class MainActivity : Activity
                 engine?.Dispose();
                 engine = newEngine;
                 engineLoadFailed = false;
+                modelProblem = null;
             }
         }
         catch (Exception ex)
         {
             engineLoadFailed = true;
-            result!.Text = $"Não foi possível carregar o BioCLIP offline: {ex.Message}";
+            modelProblem = $"Não foi possível carregar o BioCLIP offline: {ex.Message}";
         }
         finally
         {
@@ -199,16 +343,6 @@ public sealed class MainActivity : Activity
         }
 
         UpdateEngineStatus();
-    }
-
-    void RequestNotificationPermissionIfNeeded()
-    {
-        if (Build.VERSION.SdkInt < BuildVersionCodes.Tiramisu)
-            return;
-
-        const string permission = "android.permission.POST_NOTIFICATIONS";
-        if (CheckSelfPermission(permission) != Permission.Granted)
-            RequestPermissions(new[] { permission }, NotificationPermissionRequest);
     }
 
     void BuildUi()
@@ -224,6 +358,7 @@ public sealed class MainActivity : Activity
 
         // Avatar circular com contorno verde (foto real entra com a rede social).
         var avatar = new Button(this) { Text = ScoreStore.DisplayName.Substring(0, 1).ToUpperInvariant(), TextSize = 18 };
+        avatarButton = avatar;
         avatar.SetAllCaps(false);
         avatar.SetTextColor(HudText);
         avatar.Background = Circle(HudCard, HudGreen, 2);
@@ -236,11 +371,12 @@ public sealed class MainActivity : Activity
         logo.SetScaleType(ImageView.ScaleType.FitCenter);
         header.AddView(logo, new LinearLayout.LayoutParams(0, Dp(56), 1f));
 
-        // Painel de usuário e pontuação: só mostra o total (não abre nenhuma tela).
+        // Painel de usuário e pontuação: toque para editar o nome.
         chip = new Button(this) { TextSize = 13 };
         chip.SetAllCaps(false);
         chip.SetTextColor(HudText);
         chip.Background = Rounded(HudCard, 14, HudGreen, 2);
+        chip.Click += (_, _) => ShowNameDialog();
         header.AddView(chip, new LinearLayout.LayoutParams(-2, -2));
         return header;
         }
@@ -344,28 +480,18 @@ public sealed class MainActivity : Activity
         themeRow.AddView(themeSpinner, new LinearLayout.LayoutParams(0, -2, 2f));
         drawerContent.AddView(themeRow, new LinearLayout.LayoutParams(-1, -2));
 
-        var keepRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        keepRow.SetGravity(GravityFlags.CenterVertical);
-        keepRow.AddView(new TextView(this) { Text = "Fotos guardadas", TextSize = 15 }, new LinearLayout.LayoutParams(0, -2, 1f));
-        var keepSpinner = new Spinner(this);
-        keepSpinner.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, PhotoRetention.Labels);
-        keepSpinner.SetSelection(PhotoRetention.IndexOf(AppSettings.GetPhotoKeepRecent()));
-        keepSpinner.ItemSelected += (_, args) => OnPhotoKeepSelected(args.Position);
-        keepRow.AddView(keepSpinner, new LinearLayout.LayoutParams(0, -2, 2f));
-        drawerContent.AddView(keepRow, new LinearLayout.LayoutParams(-1, -2));
-
         AddSection(drawerContent, "FaunaPacks");
         var importPackButton = new Button(this) { Text = "📦 Importar FaunaPack" };
         importPackButton.Click += async (_, _) => await PickPackAsync();
         drawerContent.AddView(importPackButton);
 
+        var historyButton = new Button(this) { Text = "🕘 Histórico" };
+        historyButton.Click += (_, _) => StartActivity(new Intent(this, typeof(HistoryActivity)));
+        drawerContent.AddView(historyButton);
+
         var managePackButton = new Button(this) { Text = "📚 Gerenciar FaunaPacks" };
         managePackButton.Click += (_, _) => StartManagePacks();
         drawerContent.AddView(managePackButton);
-
-        var createPackButton = new Button(this) { Text = "🧭 Criar FaunaPack por região" };
-        createPackButton.Click += (_, _) => StartPackBuilder();
-        drawerContent.AddView(createPackButton);
 
         status = new MirroredStatus(identifyStatus);
 
@@ -390,6 +516,40 @@ public sealed class MainActivity : Activity
     {
         var pointsText = $"🏆 {ScoreStore.DisplayName}\n★ {ScoreStore.TotalPoints:N0} pts";
         pointsChip!.Text = pointsText;
+        if (avatarButton is not null)
+            avatarButton.Text = ScoreStore.DisplayName.Substring(0, 1).ToUpperInvariant();
+    }
+
+    // Edita o nome mostrado no card do jogador. Os pontos ainda não têm tela própria.
+    void ShowNameDialog()
+    {
+        var box = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        box.SetPadding(Dp(24), Dp(12), Dp(24), 0);
+
+        var input = new EditText(this) { Text = ScoreStore.DisplayName, Hint = "Seu nome" };
+        input.SetSingleLine(true);
+        input.SetSelectAllOnFocus(true);
+        input.SetFilters(new Android.Text.IInputFilter[] { new Android.Text.InputFilterLengthFilter(24) });
+        box.AddView(input, new LinearLayout.LayoutParams(-1, -2));
+
+        var note = new TextView(this)
+        {
+            Text = $"Você tem {ScoreStore.TotalPoints:N0} pts. Esses pontos serão usados na próxima atualização do app.",
+            TextSize = 13
+        };
+        note.SetPadding(0, Dp(12), 0, 0);
+        box.AddView(note, new LinearLayout.LayoutParams(-1, -2));
+
+        new AlertDialog.Builder(this)
+            .SetTitle("Seu nome")
+            .SetView(box)
+            .SetPositiveButton("Salvar", (_, _) =>
+            {
+                ScoreStore.SetDisplayName(input.Text ?? "");
+                RefreshPoints();
+            })
+            .SetNegativeButton("Cancelar", (_, _) => { })
+            .Show();
     }
 
     // Cores do HUD, seguindo a especificação: verde-escuro com verde luminoso no escuro; claro no tema claro.
@@ -506,12 +666,18 @@ public sealed class MainActivity : Activity
 
     void UpdateEngineStatus()
     {
-        var modelStatus = engine?.IsReady == true
-            ? "BioCLIP offline pronto."
-            : "A IA offline não está disponível neste aparelho. Reinstale o aplicativo.";
+        string modelStatus;
+        if (engine?.IsReady == true)
+            modelStatus = "BioCLIP offline pronto.";
+        else if (modelPreparing || engineLoading)
+            modelStatus = "Preparando a IA offline...";
+        else if (modelProblem is not null)
+            modelStatus = modelProblem;
+        else
+            modelStatus = "A IA offline está carregando. Se esta mensagem não sumir, reinstale o aplicativo.";
 
         var packStatus = installedPacks.Count == 0
-            ? "Nenhum FaunaPack ativo. Crie um em “Criar FaunaPack por região” ou importe um .faunapack."
+            ? "Nenhum FaunaPack ativo. Importe um .faunapack pelo menu."
             : $"FaunaPacks ativos: {installedPacks.Count} ({catalog.Count} espécies). Marque ou desmarque em “Gerenciar FaunaPacks”.";
 
         status!.Text = modelStatus + "\n" + packStatus;
@@ -549,55 +715,12 @@ public sealed class MainActivity : Activity
             if (grantResults.Length > 0 && grantResults[0] == Permission.Granted)
                 _ = StartFirstRunPackAsync();
             else
-                result!.Text = "Sem localização, você pode criar o FaunaPack da sua região em Gerenciar FaunaPacks.";
+                result!.Text = "Sem localização, você pode importar o FaunaPack da sua região pelo menu.";
             return;
         }
 
         if (requestCode == PermissionRequest && grantResults.Length > 0 && grantResults[0] == Permission.Granted)
             TakePhoto();
-    }
-
-    void StartPackBuilder()
-    {
-        // A criação roda em segundo plano e carrega o próprio BioCLIP. Libera o desta tela para não manter dois na memória.
-        engine?.Dispose();
-        engine = null;
-        StartActivity(new Intent(this, typeof(PackBuilderActivity)));
-    }
-
-    void StartPackUpdate(string directory)
-    {
-        if (PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
-        {
-            result!.Text = "Já existe um FaunaPack sendo criado. Aguarde terminar ou cancele pela tela de criação.";
-            return;
-        }
-
-        engine?.Dispose();
-        engine = null;
-        var intent = new Intent(this, typeof(PackBuilderActivity));
-        intent.PutExtra(PackBuilderActivity.ExtraUpdatePackDirectory, directory);
-        StartActivity(intent);
-    }
-
-    // Mostra uma única vez o resultado de uma criação feita em segundo plano e recarrega o pack, se foi criado.
-    void CheckPackBuildResult()
-    {
-        var state = PackBuildStateStore.Load(FileSystem.PackBuildStatePath);
-        if (state.Acknowledged || !state.IsFinished)
-            return;
-
-        PackBuildStateStore.Acknowledge(FileSystem.PackBuildStatePath);
-        if (state.Status == "completed")
-        {
-            result!.Text = $"FaunaPack \"{state.PackName}\" pronto: {state.ResultSpeciesCount} espécies.";
-            _ = ReloadPackAsync();
-            return;
-        }
-
-        result!.Text = state.Status == "failed"
-            ? $"A criação do FaunaPack falhou: {state.Error}"
-            : "Criação do FaunaPack cancelada.";
     }
 
     async Task ReloadPackAsync()
@@ -669,6 +792,8 @@ public sealed class MainActivity : Activity
         try
         {
             await LoadCatalogOrInstalledPackAsync();
+            if (File.Exists(FileSystem.ModelPath) && engine?.IsReady != true)
+                await InitializeEngineAsync();
             UpdateEngineStatus();
         }
         catch (Exception ex)
@@ -695,14 +820,13 @@ public sealed class MainActivity : Activity
             }
 
             var installedRegions = (await packManager.ListAsync()).Select(pack => pack.Region).ToList();
-            var buildActive = PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow);
             var modelReady = File.Exists(FileSystem.ModelPath);
 
-            var plan = RegionPackPlanner.Plan(AppSettings.GetRegionState(), detected, installedRegions, buildActive, modelReady);
+            var plan = RegionPackPlanner.Plan(AppSettings.GetRegionState(), detected, installedRegions, false, modelReady);
             AppSettings.SetRegionState(plan.Next);
 
             if (plan.StartRegion is not null)
-                StartRegionBuild(plan.StartRegion);
+                await StartRegionPackFlowAsync(plan.StartRegion);
         }
         catch (Exception)
         {
@@ -712,24 +836,6 @@ public sealed class MainActivity : Activity
         {
             regionCheckRunning = false;
         }
-    }
-
-    void StartRegionBuild(string region)
-    {
-        // Como na tela de criação, libera o BioCLIP desta tela: o serviço carrega o próprio.
-        engine?.Dispose();
-        engine = null;
-
-        RequestNotificationPermissionIfNeeded();
-        // Região automática: 50 espécies, 20 fotos no embedding por espécie (5 guardadas).
-        PackBuildLauncher.Start(this, new PackBuildOptions
-        {
-            PackName = $"Animais - {region}",
-            StateProvince = region,
-            MaxSpecies = 50,
-            ImagesPerSpecies = PackGrowthPolicy.AutoRegionImagesPerSpecies
-        }.Normalized());
-        result!.Text = $"Mudança de região detectada: criando um FaunaPack de {region} em segundo plano. Acompanhe pela notificação.";
     }
 
     void OnThemeSelected(int position)
@@ -766,8 +872,8 @@ public sealed class MainActivity : Activity
         previewBitmap?.Dispose();
         previewBitmap = displayBitmap;
         pendingPath = path;
-        // Aplica a configuração de fotos guardadas: apaga as capturas antigas, a foto aberta fica sempre.
-        PhotoRetention.Apply(FileSystem.PhotoDirectory, AppSettings.GetPhotoKeepRecent(), path);
+        // A pasta interna é só um cache de trabalho (as 5 mais recentes); a foto da câmera é guardada na galeria ao tirar.
+        PhotoRetention.Apply(FileSystem.PhotoDirectory, PhotoRetention.KeepRecent, path);
 
         processedPhotoCount++;
         if (processedPhotoCount >= ReleaseEarlierPhotosAt)
@@ -809,15 +915,6 @@ public sealed class MainActivity : Activity
         if (resultCode != Result.Ok && requestCode != CameraRequest)
             return;
 
-        // A tela de gerenciamento devolve OK só quando o usuário pede para atualizar um pack.
-        if (requestCode == ManagePacksRequest)
-        {
-            var directory = data?.GetStringExtra(PackBuilderActivity.ExtraUpdatePackDirectory);
-            if (!string.IsNullOrWhiteSpace(directory))
-                StartPackUpdate(directory);
-            return;
-        }
-
         if (requestCode == PackRequest && data?.Data is not null)
         {
             _ = InstallPackFromActivityResultAsync(data.Data);
@@ -847,9 +944,16 @@ public sealed class MainActivity : Activity
             return;
         }
 
+        // Guarda a foto tirada na galeria do aparelho (Imagens/FaunaLens), fora da pasta interna do app.
+        var capturedPath = pendingPath;
+        var savedToGallery = GalleryPhotoSaver.Save(this, capturedPath);
+
         try
         {
             LoadImageFromFile(pendingPath, "Foto capturada");
+            result!.Text = savedToGallery
+                ? $"Foto salva na galeria (Imagens/{GalleryPhotoSaver.FolderName})."
+                : "Não foi possível salvar a foto na galeria; ela fica só na pasta interna do app.";
         }
         catch (Exception ex)
         {
@@ -869,17 +973,6 @@ public sealed class MainActivity : Activity
             result!.Text = $"Falha ao instalar o FaunaPack: {ex.Message}";
             UpdateEngineStatus();
         }
-    }
-
-    void OnPhotoKeepSelected(int index)
-    {
-        var keep = PhotoRetention.ValueAt(index);
-        if (keep == AppSettings.GetPhotoKeepRecent())
-            return;
-
-        AppSettings.SetPhotoKeepRecent(keep);
-        // Aplica logo na pasta, sem esperar a próxima foto.
-        PhotoRetention.Apply(FileSystem.PhotoDirectory, keep, pendingPath);
     }
 
     // Libera as fotos de referência de identificações anteriores. Remove as views antes, para nunca desenhar bitmap reciclado.
@@ -953,6 +1046,9 @@ public sealed class MainActivity : Activity
             return "";
 
         var outcome = new ScoreStore().Record(matches[0].Species);
+        SaveHistory(matches[0].Species, outcome);
+        // O card do jogador mostra o total novo na hora, sem esperar o app voltar para a tela.
+        RefreshPoints();
 
         // A tabela de pontos vai no próprio layout (scoreTable); o texto traz só avisos e critérios.
         BuildScoreTable(outcome);
@@ -964,6 +1060,35 @@ public sealed class MainActivity : Activity
             lines.Add("Aviso: espécie perigosa. Não se aproxime.");
         lines.Add($"Pontuação acumulada: {outcome.Total}.");
         return "\n\n" + string.Join("\n", lines);
+    }
+
+    // Registra no histórico o animal, a miniatura da foto e os pontos ganhos nesta identificação.
+    void SaveHistory(Species species, ScoreOutcome outcome)
+    {
+        try
+        {
+            var id = Guid.NewGuid().ToString("N");
+            string? photo = null;
+            var log = new HistoryLog(FileSystem.HistoryDirectory);
+
+            if (previewBitmap is not null && previewBitmap.Width > 0 && previewBitmap.Height > 0)
+            {
+                Directory.CreateDirectory(FileSystem.HistoryDirectory);
+                var scale = 360f / Math.Max(previewBitmap.Width, previewBitmap.Height);
+                var width = Math.Max(1, (int)(previewBitmap.Width * scale));
+                var height = Math.Max(1, (int)(previewBitmap.Height * scale));
+                using var thumbnail = Android.Graphics.Bitmap.CreateScaledBitmap(previewBitmap, width, height, true)!;
+                photo = HistoryLog.PhotoNameFor(id);
+                using var stream = File.Create(log.PhotoPath(photo));
+                thumbnail.Compress(Android.Graphics.Bitmap.CompressFormat.Jpeg!, 85, stream);
+            }
+
+            log.Add(species.CommonName ?? "", species.ScientificName ?? "", outcome.Earned, DateTime.UtcNow, photo, id);
+        }
+        catch
+        {
+            // O histórico nunca atrapalha a identificação.
+        }
     }
 
     // Tabela da pontuação, no estilo de planilha: nome à esquerda, valor à direita, linhas separadas.

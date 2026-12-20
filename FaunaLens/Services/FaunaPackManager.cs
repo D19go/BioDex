@@ -26,8 +26,12 @@ public sealed class FaunaPackManager
 
     readonly FaunaPackReader reader = new();
 
+    // Nomes dos packs de grupo que a última instalação removeu por já estarem no pack completo.
+    public IReadOnlyList<string> LastRemovedRedundant { get; private set; } = Array.Empty<string>();
+
     public async Task<FaunaPackData> InstallAsync(string sourcePath, CancellationToken cancellationToken = default)
     {
+        LastRemovedRedundant = Array.Empty<string>();
         Directory.CreateDirectory(FileSystem.PackDirectory);
         var pack = await reader.InstallAsync(
             sourcePath,
@@ -38,7 +42,42 @@ public sealed class FaunaPackManager
         MarkImageLimitChecked(pack.DirectoryPath);
         SetActivePackId(pack.Manifest.PackId);
         SetPackEnabled(pack.Manifest.PackId, true);
+        await RemoveRedundantGroupPacksAsync(pack, cancellationToken);
         return pack;
+    }
+
+    // Validação ao instalar: animais repetidos entre o pack completo e um pack de grupo (Aves, Mamíferos...)
+    // ficam só no completo; o pack de grupo individual é apagado.
+    async Task RemoveRedundantGroupPacksAsync(FaunaPackData installed, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var packs = await ListAsync(cancellationToken);
+            (string, string, IReadOnlySet<string>) Describe(InstalledFaunaPack pack) =>
+                (pack.PackId, pack.PackName, PackGroups.SpeciesIdsOf(Path.Combine(pack.DirectoryPath, "species.json")));
+
+            var current = packs.FirstOrDefault(pack => pack.PackId == installed.Manifest.PackId);
+            if (current is null)
+                return;
+
+            var redundant = PackGroups.RedundantPackIds(Describe(current), packs.Where(pack => pack.PackId != current.PackId).Select(Describe));
+            var removed = new List<string>();
+            foreach (var id in redundant.Distinct())
+            {
+                var pack = packs.FirstOrDefault(item => item.PackId == id);
+                if (pack is null)
+                    continue;
+
+                Remove(pack.DirectoryPath);
+                removed.Add(pack.PackName);
+            }
+
+            LastRemovedRedundant = removed;
+        }
+        catch
+        {
+            // A limpeza é só um cuidado extra: se falhar, os dois packs ficam instalados.
+        }
     }
 
     static string LimitMarkerName => $"limite-{PackGrowthPolicy.MaxStoredImagesPerSpecies}.ok";
@@ -61,9 +100,6 @@ public sealed class FaunaPackManager
     public async Task<PackTrimResult> EnforceImageLimitAsync(CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(FileSystem.PackDirectory);
-        if (PackBuildStateStore.Load(FileSystem.PackBuildStatePath).IsActive(DateTime.UtcNow))
-            return PackTrimResult.None;
-
         var removed = 0;
         long freed = 0;
         foreach (var directory in Directory.GetDirectories(FileSystem.PackDirectory))
@@ -161,21 +197,6 @@ public sealed class FaunaPackManager
         return output
             .OrderBy(x => x.PackName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
-    }
-
-    // Pack que a criação deve ampliar: o escolhido para atualização ou, na falta dele, o da mesma região.
-    public async Task<InstalledFaunaPack?> FindBaselineAsync(PackBuildOptions options, CancellationToken cancellationToken = default)
-    {
-        var packs = await ListAsync(cancellationToken);
-
-        if (!string.IsNullOrWhiteSpace(options.UpdatePackId))
-            return packs.FirstOrDefault(pack => pack.PackId == options.UpdatePackId);
-
-        var region = RegionLabel(options.Country, options.StateProvince);
-        return packs.FirstOrDefault(pack =>
-            pack.Region.Length > 0
-            && string.Equals(pack.Country, options.Country, StringComparison.OrdinalIgnoreCase)
-            && BrazilRegions.Same(pack.Region, region));
     }
 
     // Nome de exibição da região: o estado, ou "país inteiro" quando não há estado escolhido.

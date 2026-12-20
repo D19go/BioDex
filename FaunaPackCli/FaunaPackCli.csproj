@@ -15,6 +15,8 @@
     <Compile Include="..\FaunaPackBuilder\PackWriter.cs" Link="Shared\PackWriter.cs" />
     <Compile Include="..\FaunaPackBuilder\GbifLicense.cs" Link="Shared\GbifLicense.cs" />
     <Compile Include="..\FaunaPackBuilder\PackMerger.cs" Link="Shared\PackMerger.cs" />
+    <Compile Include="..\FaunaPackBuilder\BiomeLocator.cs" Link="Shared\BiomeLocator.cs" />
+    <EmbeddedResource Include="..\FaunaPackBuilder\Data\biomas.json.gz" LogicalName="biomas.json.gz" />
     <Compile Include="..\FaunaPackBuilder\WikidataTraits.cs" Link="Shared\WikidataTraits.cs" />
   </ItemGroup>
 

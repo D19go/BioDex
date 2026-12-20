@@ -17,7 +17,7 @@ O APK de teste mais recente fica na aba **[Releases](https://github.com/D19go/Bi
 
 ## Duas versões do app
 
-- **`main` (esta, enxuta):** tela de identificação, importação, gerenciamento e criação de FaunaPacks, menu lateral e pontos calculados no aparelho (o ícone de pontos só exibe o total). Pacote `com.dsc.faunalens`, release `ultima-versao`.
+- **`main` (esta, enxuta):** tela de identificação, importação, download por estado e gerenciamento de FaunaPacks, menu lateral e pontos calculados no aparelho (o ícone de pontos só exibe o total). Pacote `com.dsc.faunalens`, release `ultima-versao`.
 - **Branch [`versao-completa`](https://github.com/D19go/BioDex/tree/versao-completa):** o app completo, com feed, publicações, ranking, download/importação do BioCLIP e servidor BioCLIP 2. Pacote `com.dsc.faunalens.completa`, release `ultima-versao-completa`. As duas podem ficar instaladas juntas.
 
 ## Para quem é
@@ -47,7 +47,7 @@ Você também pode importar um arquivo `.faunapack` pronto.
 
 A meta final é usar a **localização do usuário** para descobrir o bioma onde ele está e carregar só os animais daquela região. Com menos candidatos, a busca fica mais rápida e mais precisa.
 
-Hoje o escopo é o **Rio Grande do Sul, Brasil** (bioma Pampa). O APK não traz catálogo de espécies: a criação do pack da região é feita no aparelho (ver acima).
+Hoje o escopo é o **Rio Grande do Sul, Brasil** (bioma Pampa). O APK não traz catálogo de espécies: o pack da região é baixado pronto (gerado pelo workflow no GitHub) ou importado.
 
 ## Privacidade
 

@@ -32,7 +32,7 @@ public sealed class ScoreStore
     const string CollectorKey = "collector_groups_v1";  // grupos que já receberam o bônus
     const string HabitatsKey = "explored_habitats_v1";  // habitats já explorados
     const string NameKey = "display_name";
-    const string DefaultName = "Jogador";
+    const string DefaultName = "Você";
 
     public static int TotalPoints
     {

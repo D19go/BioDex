@@ -18,6 +18,9 @@ public static class FileSystem
     // Packs instalados (um diretório por pack).
     public static string PackDirectory => Path.Combine(Root, "packs");
 
+    // Histórico de identificações: history.json e uma miniatura por registro.
+    public static string HistoryDirectory => Path.Combine(Root, "history");
+
     public static string PhotoDirectory => Path.Combine(Root, "captures");
     public static string PackImportPath => Path.Combine(Root, "faunapack.install");
 
