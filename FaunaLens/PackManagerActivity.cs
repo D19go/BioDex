@@ -9,7 +9,7 @@ using FaunaLens.Services;
 namespace FaunaLens;
 
 // Lista os FaunaPacks instalados. Marcar um pack o inclui na identificação (vários podem estar ativos);
-// tocar no nome escolhe o pack para atualizar e ver propriedades. Também liga/desliga a criação automática por região.
+// tocar no nome escolhe o pack para excluir e ver propriedades. Também liga/desliga o download automático por região.
 [Activity(Label = "Gerenciar FaunaPacks", Exported = false, ScreenOrientation = ScreenOrientation.Portrait)]
 public sealed class PackManagerActivity : Activity
 {
@@ -19,7 +19,6 @@ public sealed class PackManagerActivity : Activity
     IReadOnlyList<InstalledFaunaPack> packs = Array.Empty<InstalledFaunaPack>();
     string? selectedPackId;
     LinearLayout? packList;
-    Button? updateButton;
     Button? deleteButton;
     Button? propertiesButton;
     CheckBox? autoCheck;
@@ -57,16 +56,12 @@ public sealed class PackManagerActivity : Activity
         content.AddView(new TextView(this)
         {
             Text = "Marque os packs que a identificação usa (pode marcar vários). " +
-                   "Toque no nome de um pack para escolhê-lo para atualizar ou ver propriedades."
+                   "Toque no nome de um pack para escolhê-lo e excluir ou ver propriedades."
         });
 
         packList = new LinearLayout(this) { Orientation = Orientation.Vertical };
         packList.SetPadding(0, 16, 0, 16);
         content.AddView(packList);
-
-        updateButton = new Button(this) { Text = "Atualizar pack selecionado com mais imagens", Enabled = false };
-        updateButton.Click += (_, _) => RequestUpdate();
-        bottom.AddView(updateButton);
 
         deleteButton = new Button(this) { Text = "Excluir pack selecionado", Enabled = false };
         deleteButton.Click += (_, _) => RequestDelete();
@@ -76,14 +71,14 @@ public sealed class PackManagerActivity : Activity
         propertiesButton.Click += (_, _) => OpenProperties();
         bottom.AddView(propertiesButton);
 
-        var autoTitle = new TextView(this) { Text = "Criação automática por região", TextSize = 18 };
+        var autoTitle = new TextView(this) { Text = "Download automático por região", TextSize = 18 };
         autoTitle.SetTypeface(null, Android.Graphics.TypefaceStyle.Bold);
         autoTitle.SetPadding(0, 32, 0, 8);
         content.AddView(autoTitle);
 
         autoCheck = new CheckBox(this)
         {
-            Text = "Criar pack ao mudar de estado",
+            Text = "Baixar o pack ao mudar de estado",
             Checked = AppSettings.IsAutoRegionEnabled()
         };
         autoCheck.Click += (_, _) => OnAutoToggled(autoCheck.Checked);
@@ -93,8 +88,7 @@ public sealed class PackManagerActivity : Activity
         {
             TextSize = 13,
             Text = "Usa a localização aproximada do celular, verificada ao abrir o app (no máximo a cada 10 minutos). " +
-                   "A primeira detecção só registra o estado. Quando o estado muda, cria sozinho um pack da nova região " +
-                   "em segundo plano. Se a região já tiver um pack, amplia esse pack com imagens novas, sem repetir as que ele já tem."
+                   "A primeira detecção só registra o estado. Quando o estado muda, o app oferece baixar o pack pronto da nova região."
         });
 
         message = new TextView(this) { TextSize = 13 };
@@ -117,7 +111,7 @@ public sealed class PackManagerActivity : Activity
             {
                 packList.AddView(new TextView(this)
                 {
-                    Text = "Nenhum FaunaPack instalado. Crie um por região ou importe um .faunapack na tela principal."
+                    Text = "Nenhum FaunaPack instalado. Importe um .faunapack pelo menu da tela principal."
                 });
             }
             else
@@ -126,7 +120,6 @@ public sealed class PackManagerActivity : Activity
                     packList.AddView(BuildRow(pack, enabled.Contains(pack.PackId)));
             }
 
-            updateButton!.Enabled = selectedPackId is not null;
             deleteButton!.Enabled = selectedPackId is not null;
             propertiesButton!.Enabled = selectedPackId is not null;
         }
@@ -148,7 +141,7 @@ public sealed class PackManagerActivity : Activity
         check.Click += (_, _) => SetEnabled(id, check.Checked);
         row.AddView(check);
 
-        var selected = id == selectedPackId ? "\n(selecionado para atualizar e ver propriedades)" : "";
+        var selected = id == selectedPackId ? "\n(selecionado para excluir e ver propriedades)" : "";
         var label = new TextView(this) { Text = Describe(pack) + selected };
         // O texto de várias linhas estava sendo cortado embaixo: reserva a altura da fonte e um respiro entre as linhas.
         label.SetIncludeFontPadding(true);
@@ -177,23 +170,8 @@ public sealed class PackManagerActivity : Activity
     void SelectPack(string packId)
     {
         packManager.SetActivePackId(packId);
-        message!.Text = "Pack escolhido para atualizar e ver propriedades.";
+        message!.Text = "Pack escolhido para excluir e ver propriedades.";
         _ = RefreshPacksAsync();
-    }
-
-    // A atualização refaz o pack na tela de criação, então a tela principal é quem a abre (libera o BioCLIP dela antes).
-    void RequestUpdate()
-    {
-        var pack = packs.FirstOrDefault(x => x.PackId == selectedPackId);
-        if (pack is null)
-        {
-            message!.Text = "Escolha um pack primeiro.";
-            return;
-        }
-
-        var intent = new Intent().PutExtra(PackBuilderActivity.ExtraUpdatePackDirectory, pack.DirectoryPath);
-        SetResult(Result.Ok, intent);
-        Finish();
     }
 
     // Pede confirmação e apaga o pack escolhido (arquivos e vetores) do aparelho.
@@ -252,7 +230,7 @@ public sealed class PackManagerActivity : Activity
         if (!enable)
         {
             AppSettings.SetAutoRegionEnabled(false);
-            message!.Text = "Criação automática desligada.";
+            message!.Text = "Download automático desligado.";
             return;
         }
 
