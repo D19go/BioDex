@@ -27,6 +27,17 @@ public sealed class GbifClient : IDisposable
     // Só registros CC0 ou CC BY (as licenças que o pack aceita). Evita descobrir espécies cujas fotos seriam todas descartadas.
     public bool OpenLicensesOnly { get; set; }
 
+    // Aceita também registros de coleção (espécimes, material de museu) desde que a licença seja aberta.
+    // Na descoberta entram todas as espécies; na busca de fotos, observações vêm primeiro e os registros de coleção
+    // só completam espécies com poucas fotos (crânios e peles confundem a IA com animais vivos).
+    public bool IncludeCollectionRecords { get; set; }
+
+    // Abaixo deste número de fotos de observação, a espécie busca também registros de coleção.
+    public const int MinObservationPhotosBeforeCollection = 8;
+
+    public const string ObservationBasis = "&basisOfRecord=HUMAN_OBSERVATION&basisOfRecord=MACHINE_OBSERVATION";
+    public const string CollectionBasis = "&basisOfRecord=PRESERVED_SPECIMEN&basisOfRecord=LIVING_SPECIMEN&basisOfRecord=OCCURRENCE&basisOfRecord=MATERIAL_SAMPLE";
+
     string LicenseFilter => OpenLicensesOnly ? "&license=CC0_1_0&license=CC_BY_4_0" : "";
 
     // Máximo de espécies que uma descoberta devolve (cobre qualquer classe de um estado).
@@ -44,9 +55,31 @@ public sealed class GbifClient : IDisposable
         if (taxonKey <= 0 && string.IsNullOrWhiteSpace(scientificName))
             return new();
 
-        const int pageSize = 300;
         var results = new List<GbifOccurrence>();
         var seenKeys = new HashSet<long>();
+
+        await SearchPagesAsync(scientificName, countryCode, stateProvince, maxPages, ct, pageProgress, taxonKey, ObservationBasis, results, seenKeys);
+
+        if (IncludeCollectionRecords && results.Count < MinObservationPhotosBeforeCollection)
+            await SearchPagesAsync(scientificName, countryCode, stateProvince, maxPages, ct, pageProgress, taxonKey, CollectionBasis, results, seenKeys);
+
+        return results;
+    }
+
+    async Task SearchPagesAsync(
+        string scientificName,
+        string countryCode,
+        string stateProvince,
+        int maxPages,
+        CancellationToken ct,
+        Action<int, int>? pageProgress,
+        long taxonKey,
+        string basisFilter,
+        List<GbifOccurrence> results,
+        HashSet<long> seenKeys)
+    {
+        const int pageSize = 300;
+        var startCount = results.Count;
 
         for (var page = 0; page < maxPages; page++)
         {
@@ -62,9 +95,7 @@ public sealed class GbifClient : IDisposable
                       (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
                       "&kingdom=Animalia" +
                       "&mediaType=StillImage" +
-                      // Observações de pessoas e de câmeras: fica de fora o material de coleção (crânios, peles, espécimes).
-                      "&basisOfRecord=HUMAN_OBSERVATION" +
-                      "&basisOfRecord=MACHINE_OBSERVATION" +
+                      basisFilter +
                       "&occurrenceStatus=present" +
                       "&taxonRank=SPECIES" +
                       LicenseFilter +
@@ -82,11 +113,9 @@ public sealed class GbifClient : IDisposable
 
             pageProgress?.Invoke(page + 1, maxPages);
 
-            if (result.Results.Count < pageSize || results.Count >= 6000)
+            if (result.Results.Count < pageSize || results.Count - startCount >= 6000)
                 break;
         }
-
-        return results;
     }
 
     public async Task<List<SpeciesInput>> DiscoverSpeciesAsync(
@@ -124,8 +153,7 @@ public sealed class GbifClient : IDisposable
             "&kingdom=Animalia" +
             classFilter +
             "&mediaType=StillImage" +
-            "&basisOfRecord=HUMAN_OBSERVATION" +
-            "&basisOfRecord=MACHINE_OBSERVATION" +
+            (IncludeCollectionRecords ? "" : ObservationBasis) +
             "&occurrenceStatus=present" +
             "&taxonRank=SPECIES" +
             LicenseFilter;

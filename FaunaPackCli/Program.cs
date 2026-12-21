@@ -86,7 +86,9 @@ internal static class Program
         var catalogPath = Path.Combine(work, "catalog.json");
         Directory.CreateDirectory(speciesDir);
 
-        using var gbif = new GbifClient { Log = Log, OpenLicensesOnly = true };
+        // --any-record sim: aceita também registros de coleção (espécimes), sempre dentro das licenças CC0 / CC BY.
+        var anyRecord = string.Equals(Get(values, "any-record", "nao"), "sim", StringComparison.OrdinalIgnoreCase);
+        using var gbif = new GbifClient { Log = Log, OpenLicensesOnly = true, IncludeCollectionRecords = anyRecord };
         using var encoder = new ImageEncoder(modelPath);
 
         // Filtro pela chave da classe no GBIF: evita que as classes tragam as mesmas espécies.
