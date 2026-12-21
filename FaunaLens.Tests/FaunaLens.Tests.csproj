@@ -32,6 +32,7 @@
     <Compile Include="..\FaunaLens\Services\PackTimeEstimate.cs" Link="Shared\PackTimeEstimate.cs" />
     <Compile Include="..\FaunaLens\Services\PackPreviewCatalog.cs" Link="Shared\PackPreviewCatalog.cs" />
     <Compile Include="..\FaunaLens\Services\PackGroups.cs" Link="Shared\PackGroups.cs" />
+    <Compile Include="..\FaunaLens\Services\PackDownload.cs" Link="Shared\PackDownload.cs" />
     <Compile Include="..\FaunaPackBuilder\GbifClient.cs" Link="Shared\Builder\GbifClient.cs" />
     <Compile Include="..\FaunaPackBuilder\Models.cs" Link="Shared\Builder\Models.cs" />
     <Compile Include="..\FaunaPackBuilder\PackWriter.cs" Link="Shared\Builder\PackWriter.cs" />

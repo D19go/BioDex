@@ -37,16 +37,58 @@ public static class PackPreviewDownloader
         return null;
     }
 
-    // Baixa um arquivo para o caminho informado, avisando o total já baixado.
+    // Baixa um arquivo para o caminho informado, avisando o total já baixado. Se o arquivo parcial já existe
+    // (download interrompido), continua de onde parou (Range); se o servidor não aceitar, recomeça.
     public static async Task DownloadAsync(PackPreviewAsset asset, string path, Action<long> onBytes, CancellationToken cancellationToken)
     {
-        using var response = await Http.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        long existing = 0;
+        try
+        {
+            if (File.Exists(path))
+                existing = new FileInfo(path).Length;
+        }
+        catch
+        {
+            existing = 0;
+        }
 
+        // Já completo (ou maior que o esperado): recomeça se for maior, aproveita se for igual.
+        if (asset.Size > 0 && existing == asset.Size)
+        {
+            onBytes(existing);
+            return;
+        }
+
+        if (existing > 0 && asset.Size > 0 && existing > asset.Size)
+            existing = 0;
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, asset.Url);
+        if (existing > 0)
+            request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(existing, null);
+
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var resumed = existing > 0 && response.StatusCode == System.Net.HttpStatusCode.PartialContent;
+        if (existing > 0 && response.StatusCode == System.Net.HttpStatusCode.RequestedRangeNotSatisfiable)
+        {
+            // O arquivo parcial não serve mais: apaga e baixa do começo.
+            try { File.Delete(path); } catch { /* recomeça por cima */ }
+            existing = 0;
+            using var again = await Http.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            again.EnsureSuccessStatusCode();
+            await CopyAsync(again, path, false, 0, onBytes, cancellationToken);
+            return;
+        }
+
+        response.EnsureSuccessStatusCode();
+        await CopyAsync(response, path, resumed, resumed ? existing : 0, onBytes, cancellationToken);
+    }
+
+    static async Task CopyAsync(HttpResponseMessage response, string path, bool append, long startAt, Action<long> onBytes, CancellationToken cancellationToken)
+    {
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-        await using var output = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        await using var output = new FileStream(path, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None);
         var buffer = new byte[128 * 1024];
-        long total = 0;
+        var total = startAt;
         int read;
         while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
         {

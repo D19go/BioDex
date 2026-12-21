@@ -198,60 +198,81 @@ public sealed class MainActivity : Activity
         public void OnCancel(IDialogInterface? dialog) => action();
     }
 
-    // Baixa e instala os packs da prévia, um por vez. Se nada der certo, cria o pack no aparelho como antes.
-    async Task DownloadPreviewAsync(string region, PackPreviewOffer offer)
+    // Baixa e instala os packs escolhidos em segundo plano (serviço com notificação): sair do app não interrompe.
+    Task DownloadPreviewAsync(string region, PackPreviewOffer offer)
     {
-        Directory.CreateDirectory(FileSystem.PackDirectory);
-        var installed = 0;
-        string? lastError = null;
-        long finishedBytes = 0;
-        var lastPercent = -1;
+        RequestNotificationPermissionIfNeeded();
+        PackDownloadLauncher.Start(this, region, offer.Title, offer.Assets);
+        status!.Text = $"Baixando o pack de {region} em segundo plano: 0%";
+        result!.Text = "O download continua mesmo se você sair do app. O progresso aparece na notificação.";
+        WatchPackDownload();
+        return Task.CompletedTask;
+    }
 
-        foreach (var asset in offer.Assets)
+    bool watchingDownload;
+
+    // Acompanha o serviço de download e, ao terminar, recarrega os packs e mostra o resultado.
+    void WatchPackDownload()
+    {
+        if (watchingDownload)
+            return;
+
+        watchingDownload = true;
+        void Tick()
         {
-            var temporaryPath = System.IO.Path.Combine(FileSystem.Root, $"preview_{Guid.NewGuid():N}.install");
-            try
+            var state = PackDownloadStateStore.Load(FileSystem.PackDownloadStatePath);
+            if (state.IsRunning)
             {
-                await PackPreviewDownloader.DownloadAsync(asset, temporaryPath, bytes =>
-                {
-                    var percent = offer.TotalBytes > 0 ? (int)((finishedBytes + bytes) * 100 / offer.TotalBytes) : 0;
-                    if (percent == lastPercent)
-                        return;
+                if (state.NeedsResume(DateTime.UtcNow))
+                    PackDownloadLauncher.ResumeIfInterrupted(this);
+                else if (!string.IsNullOrEmpty(state.Message))
+                    status!.Text = state.Message;
 
-                    lastPercent = percent;
-                    uiHandler?.Post(() => status!.Text = $"Baixando a prévia de {region}: {percent}% ({asset.Name})");
-                }, CancellationToken.None);
-                finishedBytes += asset.Size;
+                uiHandler?.PostDelayed(Tick, 1000);
+                return;
+            }
 
-                status!.Text = $"Instalando {asset.Name}...";
-                await Task.Run(() => packManager.InstallAsync(temporaryPath).GetAwaiter().GetResult());
-                installed++;
-            }
-            catch (Exception ex)
-            {
-                lastError = ex.Message;
-            }
-            finally
-            {
-                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); } catch { /* arquivo temporário */ }
-            }
+            watchingDownload = false;
+            if (state.HasResultToShow)
+                _ = FinishPackDownloadAsync(state);
         }
 
-        if (installed == 0)
+        uiHandler?.Post(Tick);
+    }
+
+    async Task FinishPackDownloadAsync(PackDownloadState state)
+    {
+        PackDownloadStateStore.Update(FileSystem.PackDownloadStatePath, s => s.Acknowledged = true);
+        if (state.Status == "completed")
+        {
+            await LoadCatalogOrInstalledPackAsync();
+            UpdateEngineStatus();
+        }
+        else
         {
             UpdateEngineStatus();
-            result!.Text = $"Não consegui baixar o pack ({lastError}). Verifique a conexão e tente de novo pelo menu.";
-            return;
         }
 
-        AppSettings.SetRegionState(new RegionState(region));
-        await LoadCatalogOrInstalledPackAsync();
-        UpdateEngineStatus();
-        var removedNote = packManager.LastRemovedRedundant.Count > 0
-            ? $"\nPacks repetidos removidos: {string.Join(", ", packManager.LastRemovedRedundant)}."
-            : "";
-        result!.Text = $"Pack de {region} ({offer.Title}) instalado: {installed} de {offer.Assets.Count} arquivo(s)." + removedNote +
-            (lastError is null ? "" : $" Falhou em alguns ({lastError}).");
+        result!.Text = state.Status == "completed"
+            ? state.Message
+            : string.IsNullOrWhiteSpace(state.Message) ? "O download do pack falhou." : state.Message;
+    }
+
+    // Ao abrir ou voltar ao app: retoma um download interrompido, acompanha um em andamento ou mostra o resultado que ficou pendente.
+    bool ResumeOrShowPackDownload()
+    {
+        var state = PackDownloadStateStore.Load(FileSystem.PackDownloadStatePath);
+        if (state.IsRunning)
+        {
+            if (state.NeedsResume(DateTime.UtcNow))
+                PackDownloadLauncher.ResumeIfInterrupted(this);
+            WatchPackDownload();
+            return true;
+        }
+
+        if (state.HasResultToShow)
+            _ = FinishPackDownloadAsync(state);
+        return false;
     }
 
     // Modelo embutido no APK: na primeira abertura é copiado para o armazenamento privado (uma vez só).
@@ -297,7 +318,8 @@ public sealed class MainActivity : Activity
         await LoadCatalogOrInstalledPackAsync();
         UpdateEngineStatus();
         startupFinished = true;
-        _ = CheckRegionPacksAsync();
+        if (!ResumeOrShowPackDownload())
+            _ = CheckRegionPacksAsync();
     }
 
     protected override void OnResume()
@@ -309,7 +331,9 @@ public sealed class MainActivity : Activity
         if (startupFinished)
         {
             _ = SyncActivePackAsync();
-            _ = CheckRegionPacksAsync();
+            // Com um download em andamento (ou recém-terminado), não pergunta de novo sobre o pack da região.
+            if (!ResumeOrShowPackDownload())
+                _ = CheckRegionPacksAsync();
         }
     }
 
@@ -343,6 +367,17 @@ public sealed class MainActivity : Activity
         }
 
         UpdateEngineStatus();
+    }
+
+    // Android 13+: sem a permissão a notificação do download não aparece (o download segue mesmo assim).
+    void RequestNotificationPermissionIfNeeded()
+    {
+        if (Build.VERSION.SdkInt < BuildVersionCodes.Tiramisu)
+            return;
+        if (CheckSelfPermission(Android.Manifest.Permission.PostNotifications) == Android.Content.PM.Permission.Granted)
+            return;
+
+        RequestPermissions(new[] { Android.Manifest.Permission.PostNotifications }, 4106);
     }
 
     void BuildUi()
