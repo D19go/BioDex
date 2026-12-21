@@ -22,6 +22,7 @@ public static class FileSystem
     public static string TrailDirectory => Path.Combine(Root, "trails");
 
     public static string PhotoDirectory => Path.Combine(Root, "captures");
+    public static string PackDownloadStatePath => Path.Combine(Root, "pack_download_state.json");
     public static string PackImportPath => Path.Combine(Root, "faunapack.install");
 
     // Estado da criação de packs em segundo plano (acompanhado pela tela de criação).
