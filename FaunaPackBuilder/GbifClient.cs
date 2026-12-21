@@ -35,6 +35,25 @@ public sealed class GbifClient : IDisposable
     // Abaixo deste número de fotos de observação, a espécie busca também registros de coleção.
     public const int MinObservationPhotosBeforeCollection = 8;
 
+    // Descoberta ampla: lista as espécies com QUALQUER registro na área (mesmo sem foto ali, de qualquer tipo e licença),
+    // para que um animal visto no estado possa ser identificado com fotos de outras regiões. Só fósseis ficam de fora.
+    public bool DiscoverWithoutLocalPhotos { get; set; }
+
+    // Etapas de busca de fotos: primeiro a área pedida (estado); se completar for ligado, o país todo e depois o mundo.
+    public static IReadOnlyList<(string Country, string State)> SearchStages(string country, string state, bool completeOutside)
+    {
+        var stages = new List<(string, string)> { (country, state) };
+        if (!completeOutside)
+            return stages;
+
+        if (!string.IsNullOrWhiteSpace(state))
+            stages.Add((country, ""));
+        stages.Add(("", ""));
+        return stages;
+    }
+
+    public const string AnyLiveBasis = "&basisOfRecord=HUMAN_OBSERVATION&basisOfRecord=MACHINE_OBSERVATION&basisOfRecord=PRESERVED_SPECIMEN&basisOfRecord=LIVING_SPECIMEN&basisOfRecord=OCCURRENCE&basisOfRecord=MATERIAL_SAMPLE&basisOfRecord=MATERIAL_CITATION";
+
     public const string ObservationBasis = "&basisOfRecord=HUMAN_OBSERVATION&basisOfRecord=MACHINE_OBSERVATION";
     public const string CollectionBasis = "&basisOfRecord=PRESERVED_SPECIMEN&basisOfRecord=LIVING_SPECIMEN&basisOfRecord=OCCURRENCE&basisOfRecord=MATERIAL_SAMPLE";
 
@@ -91,7 +110,7 @@ public sealed class GbifClient : IDisposable
                 : $"?scientificName={Uri.EscapeDataString(scientificName)}";
             var url = $"{ApiRoot}/occurrence/search" +
                       taxon +
-                      $"&country={Uri.EscapeDataString(countryCode)}" +
+                      (string.IsNullOrWhiteSpace(countryCode) ? "" : $"&country={Uri.EscapeDataString(countryCode)}") +
                       (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
                       "&kingdom=Animalia" +
                       "&mediaType=StillImage" +
@@ -152,11 +171,11 @@ public sealed class GbifClient : IDisposable
             (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
             "&kingdom=Animalia" +
             classFilter +
-            "&mediaType=StillImage" +
-            (IncludeCollectionRecords ? "" : ObservationBasis) +
+            (DiscoverWithoutLocalPhotos ? "" : "&mediaType=StillImage") +
+            (DiscoverWithoutLocalPhotos ? AnyLiveBasis : IncludeCollectionRecords ? "" : ObservationBasis) +
             "&occurrenceStatus=present" +
             "&taxonRank=SPECIES" +
-            LicenseFilter;
+            (DiscoverWithoutLocalPhotos ? "" : LicenseFilter);
 
         // Caminho principal: uma única consulta de faceta devolve TODAS as espécies da área com a contagem de registros.
         // (Paginar as ocorrências só enxergava uma amostra das primeiras 30 mil.)

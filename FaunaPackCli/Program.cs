@@ -69,7 +69,8 @@ internal static class Program
         var searchPages = Math.Clamp(GetInt(values, "pages", 10), 1, 30);
         // Descoberta: até 300 páginas de 300 ocorrências (padrão 100 = 30 mil ocorrências).
         var discoveryPages = Math.Clamp(GetInt(values, "discovery-pages", 100), 1, 300);
-        var minOccurrences = Math.Max(1, GetInt(values, "min-occurrences", 1));
+        // Registros mínimos da espécie no estado para entrar no pack (1 a 5).
+        var minOccurrences = Math.Clamp(GetInt(values, "min-occurrences", 1), 1, 5);
         var percent = GetOptionalInt(values, "percent");
         var maxSpecies = GetInt(values, "max-species", 300);
         // Nome no formato "Grupo - Estado" (ou país, quando não há estado).
@@ -88,7 +89,13 @@ internal static class Program
 
         // --any-record sim: aceita também registros de coleção (espécimes), sempre dentro das licenças CC0 / CC BY.
         var anyRecord = string.Equals(Get(values, "any-record", "nao"), "sim", StringComparison.OrdinalIgnoreCase);
-        using var gbif = new GbifClient { Log = Log, OpenLicensesOnly = true, IncludeCollectionRecords = anyRecord };
+        // --complete-outside sim: espécies com qualquer registro no estado (mesmo sem foto ali) e fotos completadas
+        // com registros do país e do mundo (mesma espécie, licenças CC0 / CC BY). As fotos do estado vêm primeiro.
+        var completeOutside = string.Equals(Get(values, "complete-outside", "nao"), "sim", StringComparison.OrdinalIgnoreCase);
+        using var gbif = new GbifClient
+        {
+            Log = Log, OpenLicensesOnly = true, IncludeCollectionRecords = anyRecord, DiscoverWithoutLocalPhotos = completeOutside
+        };
         using var encoder = new ImageEncoder(modelPath);
 
         // Filtro pela chave da classe no GBIF: evita que as classes tragam as mesmas espécies.
@@ -163,7 +170,7 @@ internal static class Program
             PackSpecies pack;
             try
             {
-                pack = await CollectAsync(gbif, encoder, species, country, state, searchPages, imagesPerSpecies, work);
+                pack = await CollectAsync(gbif, encoder, species, country, state, searchPages, imagesPerSpecies, work, completeOutside);
             }
             catch (HttpRequestException ex) when (IsGbifBusy(ex))
             {
@@ -299,14 +306,16 @@ internal static class Program
         string state,
         int searchPages,
         int imagesPerSpecies,
-        string work)
+        string work,
+        bool completeOutside = false)
     {
         var result = new PackSpecies { Species = species };
         var folder = Path.Combine(work, "references", species.Id);
         Directory.CreateDirectory(folder);
 
+        var stages = GbifClient.SearchStages(country, state, completeOutside);
         var candidates = await gbif.SearchImagesAsync(
-            species.ScientificName, country, state, searchPages, CancellationToken.None, null, species.GbifTaxonKey);
+            species.ScientificName, stages[0].Country, stages[0].State, searchPages, CancellationToken.None, null, species.GbifTaxonKey);
 
         // Biomas pelas coordenadas das observações (com o polígono oficial do IBGE).
         species.Biomes = BiomesOf(candidates);
@@ -315,71 +324,84 @@ internal static class Program
         var usedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var transientFailures = 0;
 
-        foreach (var occurrence in candidates)
+        for (var stage = 0; stage < stages.Count; stage++)
         {
-            foreach (var media in occurrence.Media)
+            if (stage > 0)
             {
                 if (result.SampleCount >= imagesPerSpecies)
-                    return result;
-                if (!GbifLicense.IsAllowed(media.License, allowBySa: false))
-                    continue;
-                if (string.IsNullOrWhiteSpace(media.Identifier))
-                    continue;
-                if (!usedMedia.Add(media.Identifier))
-                    continue;
+                    break;
+                Log($"  {species.CommonName}: {result.SampleCount}/{imagesPerSpecies} fotos; completando com registros de {(stages[stage].State.Length > 0 ? stages[stage].State : stages[stage].Country.Length > 0 ? "todo o país" : "todo o mundo")}.");
+                candidates = await gbif.SearchImagesAsync(
+                    species.ScientificName, stages[stage].Country, stages[stage].State, searchPages, CancellationToken.None, null, species.GbifTaxonKey);
+            }
 
-                try
+            foreach (var occurrence in candidates)
+            {
+                foreach (var media in occurrence.Media)
                 {
-                    var raw = await gbif.DownloadImageAsync(occurrence, media, CancellationToken.None);
-                    if (raw.Length < 5_000)
+                    if (result.SampleCount >= imagesPerSpecies)
+                        return result;
+                    if (!GbifLicense.IsAllowed(media.License, allowBySa: false))
+                        continue;
+                    if (string.IsNullOrWhiteSpace(media.Identifier))
+                        continue;
+                    if (!usedMedia.Add(media.Identifier))
                         continue;
 
-                    var thumbnail = ImageEncoder.MakeThumbnail(raw);
-                    if (thumbnail.Length < 5_000)
-                        continue;
-
-                    var hash = Convert.ToHexString(SHA256.HashData(thumbnail));
-                    if (!usedHashes.Add(hash))
-                        continue;
-
-                    var vector = encoder.Encode(thumbnail);
-                    if (vector.Length != 512)
-                        throw new InvalidOperationException($"Embedding inesperado: {vector.Length} dimensões.");
-
-                    // Depois das fotos guardadas, só o vetor é aproveitado; o arquivo nem é gravado.
-                    if (result.References.Count >= PackLimits.MaxStoredImagesPerSpecies)
+                    try
                     {
-                        result.AddExtra(vector, occurrence.Key);
-                        Log($"  {species.CommonName}: imagem {result.SampleCount}/{imagesPerSpecies} só no embedding (GBIF {occurrence.Key})");
-                        continue;
+                        var raw = await gbif.DownloadImageAsync(occurrence, media, CancellationToken.None);
+                        if (raw.Length < 5_000)
+                            continue;
+
+                        var thumbnail = ImageEncoder.MakeThumbnail(raw);
+                        if (thumbnail.Length < 5_000)
+                            continue;
+
+                        var hash = Convert.ToHexString(SHA256.HashData(thumbnail));
+                        if (!usedHashes.Add(hash))
+                            continue;
+
+                        var vector = encoder.Encode(thumbnail);
+                        if (vector.Length != 512)
+                            throw new InvalidOperationException($"Embedding inesperado: {vector.Length} dimensões.");
+
+                        // Depois das fotos guardadas, só o vetor é aproveitado; o arquivo nem é gravado.
+                        if (result.References.Count >= PackLimits.MaxStoredImagesPerSpecies)
+                        {
+                            result.AddExtra(vector, occurrence.Key);
+                            Log($"  {species.CommonName}: imagem {result.SampleCount}/{imagesPerSpecies} só no embedding (GBIF {occurrence.Key})");
+                            continue;
+                        }
+
+                        var index = result.References.Count + 1;
+                        await File.WriteAllBytesAsync(Path.Combine(folder, $"{index}.jpg"), thumbnail);
+
+                        result.Embeddings.Add(vector);
+                        result.References.Add(new ReferenceImageInfo
+                        {
+                            Index = index,
+                            File = $"images/{species.Id}/{index}.jpg",
+                            GbifId = occurrence.Key,
+                            SourceUrl = media.Identifier,
+                            OccurrenceUrl = $"https://www.gbif.org/occurrence/{occurrence.Key}",
+                            License = media.License,
+                            Creator = media.Creator ?? occurrence.RightsHolder,
+                            RightsHolder = media.RightsHolder ?? occurrence.RightsHolder,
+                            Dataset = occurrence.DatasetName
+                        });
+
+                        Log($"  {species.CommonName}: imagem {result.SampleCount}/{imagesPerSpecies} (GBIF {occurrence.Key}, {media.License})");
                     }
-
-                    var index = result.References.Count + 1;
-                    await File.WriteAllBytesAsync(Path.Combine(folder, $"{index}.jpg"), thumbnail);
-
-                    result.Embeddings.Add(vector);
-                    result.References.Add(new ReferenceImageInfo
+                    catch (Exception ex)
                     {
-                        Index = index,
-                        File = $"images/{species.Id}/{index}.jpg",
-                        GbifId = occurrence.Key,
-                        SourceUrl = media.Identifier,
-                        OccurrenceUrl = $"https://www.gbif.org/occurrence/{occurrence.Key}",
-                        License = media.License,
-                        Creator = media.Creator ?? occurrence.RightsHolder,
-                        RightsHolder = media.RightsHolder ?? occurrence.RightsHolder,
-                        Dataset = occurrence.DatasetName
-                    });
-
-                    Log($"  {species.CommonName}: imagem {result.SampleCount}/{imagesPerSpecies} (GBIF {occurrence.Key}, {media.License})");
-                }
-                catch (Exception ex)
-                {
-                    if (ex is TimeoutException || (ex is HttpRequestException http && IsGbifBusy(http)))
-                        transientFailures++;
-                    Log($"  imagem ignorada: {ex.Message}");
+                        if (ex is TimeoutException || (ex is HttpRequestException http && IsGbifBusy(http)))
+                            transientFailures++;
+                        Log($"  imagem ignorada: {ex.Message}");
+                    }
                 }
             }
+
         }
 
         // Nenhuma imagem porque o GBIF bloqueou os downloads: não grava a espécie como vazia, tenta de novo na continuação.

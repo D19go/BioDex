@@ -16,7 +16,7 @@ on:
         required: true
         default: "BR"
       state:
-        description: "Estado (vazio = país todo)"
+        description: "Estado (vazio = país todo; TODOS = um pack por estado do Brasil)"
         required: false
         default: "São Paulo"
       percent:
@@ -31,10 +31,11 @@ on:
         description: "Páginas de fotos (1-30)"
         required: true
         default: "10"
-      discovery_pages:
-        description: "Páginas de descoberta (reserva)"
-        required: true
-        default: "100"
+      min_registros:
+        description: "Registros mínimos no estado (1-5)"
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
+        default: "1"
       resume_run:
         description: "Interno (deixe vazio)"
         required: false
@@ -59,8 +60,46 @@ permissions:
   actions: write
 
 jobs:
+  todos:
+    # Estado = TODOS: dispara uma execução por estado do Brasil (cada uma com seus packs e sua release, que entra no catálogo).
+    name: Disparar todos os estados
+    if: ${{ inputs.state == 'TODOS' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PACK_COUNTRY: ${{ inputs.country }}
+      PACK_PERCENT: ${{ inputs.percent }}
+      PACK_IMAGES: ${{ inputs.images_per_species }}
+      PACK_PAGES: ${{ inputs.search_pages }}
+      PACK_MINREG: ${{ inputs.min_registros }}
+      PUBLICAR: ${{ inputs.publicar }}
+      PACK_RETRY_EMPTY: ${{ inputs.refazer_vazias }}
+    steps:
+      - name: Disparar um pack por estado
+        run: |
+          if [ "$PACK_COUNTRY" != "BR" ]; then
+            echo "TODOS só vale para o Brasil (país BR)." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          estados=("Acre" "Alagoas" "Amapá" "Amazonas" "Bahia" "Ceará" "Distrito Federal" "Espírito Santo" "Goiás" "Maranhão" \
+            "Mato Grosso" "Mato Grosso do Sul" "Minas Gerais" "Pará" "Paraíba" "Paraná" "Pernambuco" "Piauí" "Rio de Janeiro" \
+            "Rio Grande do Norte" "Rio Grande do Sul" "Rondônia" "Roraima" "Santa Catarina" "São Paulo" "Sergipe" "Tocantins")
+          for uf in "${estados[@]}"; do
+            gh workflow run gerar-pack.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+              -f country=BR -f "state=$uf" \
+              -f percent="$PACK_PERCENT" \
+              -f images_per_species="$PACK_IMAGES" \
+              -f search_pages="$PACK_PAGES" \
+              -f min_registros="$PACK_MINREG" \
+              -f publicar="$PUBLICAR" \
+              -f refazer_vazias="$PACK_RETRY_EMPTY"
+            echo "- $uf: execução disparada" >> "$GITHUB_STEP_SUMMARY"
+            sleep 3
+          done
+
   pack:
     name: Pack ${{ matrix.class }}
+    if: ${{ inputs.state != 'TODOS' }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -75,7 +114,7 @@ jobs:
       PACK_PERCENT: ${{ inputs.percent }}
       PACK_IMAGES: ${{ inputs.images_per_species }}
       PACK_PAGES: ${{ inputs.search_pages }}
-      PACK_DISCOVERY: ${{ inputs.discovery_pages }}
+      PACK_MINREG: ${{ inputs.min_registros }}
       RESUME_RUN: ${{ inputs.resume_run }}
       PACK_RETRY_EMPTY: ${{ inputs.refazer_vazias }}
     steps:
@@ -113,7 +152,8 @@ jobs:
             --percent "$PACK_PERCENT" \
             --images "$PACK_IMAGES" \
             --pages "$PACK_PAGES" \
-            --discovery-pages "$PACK_DISCOVERY" \
+            --min-occurrences "$PACK_MINREG" \
+            --complete-outside sim \
             --retry-empty "$PACK_RETRY_EMPTY" \
             --model model/bioclip_image.onnx \
             --output "$file" \
@@ -157,7 +197,7 @@ jobs:
   controle:
     name: Publicar ou continuar
     needs: pack
-    if: always()
+    if: ${{ always() && inputs.state != 'TODOS' }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -166,7 +206,7 @@ jobs:
       PACK_PERCENT: ${{ inputs.percent }}
       PACK_IMAGES: ${{ inputs.images_per_species }}
       PACK_PAGES: ${{ inputs.search_pages }}
-      PACK_DISCOVERY: ${{ inputs.discovery_pages }}
+      PACK_MINREG: ${{ inputs.min_registros }}
       CHAIN_INDEX: ${{ inputs.chain_index }}
       PUBLICAR: ${{ inputs.publicar }}
     steps:
@@ -274,7 +314,7 @@ jobs:
             -f percent="$PACK_PERCENT" \
             -f images_per_species="$PACK_IMAGES" \
             -f search_pages="$PACK_PAGES" \
-            -f discovery_pages="$PACK_DISCOVERY" \
+            -f min_registros="$PACK_MINREG" \
             -f publicar="$PUBLICAR" \
             -f refazer_vazias=nao \
             -f resume_run="$GITHUB_RUN_ID" \
