@@ -1,40 +1,25 @@
-name: Diagnostico tracos (temporario)
+name: Gerar tabela de tracos (temporario)
 on:
   push:
     paths: [".github/diag/**"]
+permissions:
+  contents: write
 jobs:
-  diag:
+  gerar:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Instalar openpyxl
-        run: python3 -m pip install --break-system-packages openpyxl
-      - name: ReptTraits
-        shell: python
+      - run: python3 -m pip install --break-system-packages openpyxl
+      - name: Gerar tabela e relatório de cobertura
         run: |
-          import subprocess, sys, urllib.request, collections
-          import openpyxl
-          req = urllib.request.Request("https://ndownloader.figshare.com/files/45408133", headers={"User-Agent": "diag"})
-          open("rept.xlsx", "wb").write(urllib.request.urlopen(req, timeout=300).read())
-          wb = openpyxl.load_workbook("rept.xlsx", read_only=True, data_only=True)
-          print("abas:", wb.sheetnames)
-          alvo = {}
-          for l in open(".github/diag/especies_pb.tsv", encoding="utf-8"):
-              n, g = l.rstrip("\n").split("\t"); alvo[n.lower()] = g
-          for ws in wb.worksheets:
-              rows = ws.iter_rows(values_only=True)
-              head = next(rows, None)
-              if not head: continue
-              print("\n== aba", ws.title, "colunas:", list(head))
-              data = [dict(zip(head, r)) for r in rows]
-              print("linhas:", len(data)); print("exemplo:", {k: v for k, v in list(data[0].items())[:45]})
-              col = next((c for c in head if c and str(c).lower() in ("species", "binomial", "scientific name", "scientific_name", "species name")), None)
-              print("coluna de nome:", col)
-              if col:
-                  nomes = {str(r[col]).strip().lower(): r for r in data if r.get(col)}
-                  hit = [n for n in alvo if n in nomes]
-                  print("PB encontradas:", len(hit), collections.Counter(alvo[n] for n in hit))
-                  for c in head:
-                      if c is None: continue
-                      ok = sum(1 for n in hit if nomes[n].get(c) not in (None, "", "NA"))
-                      if ok: print("  preenchido", c, ok)
+          mkdir -p FaunaPackBuilder/Data
+          python3 .github/scripts/gerar_tracos.py FaunaPackBuilder/Data/tracos.tsv.gz .github/diag/especies_pb.tsv
+          ls -l FaunaPackBuilder/Data/tracos.tsv.gz
+      - name: Guardar o resultado na branch
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add FaunaPackBuilder/Data/tracos.tsv.gz
+          git commit -m "Tabela de traços (massa, comprimento e dieta) gerada das bases abertas" || exit 0
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
