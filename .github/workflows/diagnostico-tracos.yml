@@ -7,11 +7,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Instalar openpyxl
+        run: python3 -m pip install --break-system-packages openpyxl
       - name: ReptTraits
         shell: python
         run: |
           import subprocess, sys, urllib.request, collections
-          subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "openpyxl"])
           import openpyxl
           req = urllib.request.Request("https://ndownloader.figshare.com/files/45408133", headers={"User-Agent": "diag"})
           open("rept.xlsx", "wb").write(urllib.request.urlopen(req, timeout=300).read())
