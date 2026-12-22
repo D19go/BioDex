@@ -85,6 +85,32 @@ public sealed class GbifClient : IDisposable
         return results;
     }
 
+    // Registros da espécie na área só para ler as coordenadas: sem exigir foto, tipo de registro nem licença.
+    public async Task<List<GbifOccurrence>> SearchCoordinatesAsync(
+        string scientificName, string countryCode, string stateProvince, int maxPages, CancellationToken ct, long taxonKey = 0)
+    {
+        var results = new List<GbifOccurrence>();
+        for (var page = 0; page < maxPages; page++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var taxon = taxonKey > 0 ? $"?taxonKey={taxonKey}" : $"?scientificName={Uri.EscapeDataString(scientificName)}";
+            var url = $"{ApiRoot}/occurrence/search" + taxon +
+                      (string.IsNullOrWhiteSpace(countryCode) ? "" : $"&country={Uri.EscapeDataString(countryCode)}") +
+                      (string.IsNullOrWhiteSpace(stateProvince) ? "" : $"&stateProvince={Uri.EscapeDataString(stateProvince)}") +
+                      "&hasCoordinate=true&hasGeospatialIssue=false&occurrenceStatus=present" +
+                      $"&limit=300&offset={page * 300}";
+            var response = await GetJsonAsync<GbifSearchResponse>(url, ct);
+            if (response is null || response.Results.Count == 0)
+                break;
+
+            results.AddRange(response.Results);
+            if (response.Results.Count < 300)
+                break;
+        }
+
+        return results;
+    }
+
     async Task SearchPagesAsync(
         string scientificName,
         string countryCode,

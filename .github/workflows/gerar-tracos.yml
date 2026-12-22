@@ -1,7 +1,7 @@
-name: Gerar tabela de tracos (temporario)
+name: Atualizar tabela de traços
+# Regenera FaunaPackBuilder/Data/tracos.tsv.gz (massa, comprimento e dieta) das bases abertas e guarda na branch escolhida.
 on:
-  push:
-    paths: [".github/diag/**"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -10,16 +10,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m pip install --break-system-packages openpyxl
-      - name: Gerar tabela e relatório de cobertura
+      - name: Gerar a tabela
         run: |
           mkdir -p FaunaPackBuilder/Data
-          python3 .github/scripts/gerar_tracos.py FaunaPackBuilder/Data/tracos.tsv.gz .github/diag/especies_pb.tsv
+          python3 .github/scripts/gerar_tracos.py FaunaPackBuilder/Data/tracos.tsv.gz
           ls -l FaunaPackBuilder/Data/tracos.tsv.gz
       - name: Guardar o resultado na branch
         run: |
           git config user.name "github-actions"
           git config user.email "actions@users.noreply.github.com"
           git add FaunaPackBuilder/Data/tracos.tsv.gz
-          git commit -m "Tabela de traços (massa, comprimento e dieta) gerada das bases abertas" || exit 0
+          git commit -m "Tabela de traços (massa, comprimento e dieta) atualizada das bases abertas" || exit 0
           git pull --rebase origin "$GITHUB_REF_NAME"
           git push origin "HEAD:$GITHUB_REF_NAME"

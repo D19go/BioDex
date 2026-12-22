@@ -17,6 +17,8 @@
     <Compile Include="..\FaunaPackBuilder\PackMerger.cs" Link="Shared\PackMerger.cs" />
     <Compile Include="..\FaunaPackBuilder\BiomeLocator.cs" Link="Shared\BiomeLocator.cs" />
     <EmbeddedResource Include="..\FaunaPackBuilder\Data\biomas.json.gz" LogicalName="biomas.json.gz" />
+    <Compile Include="..\FaunaPackBuilder\SpeciesTraitsTable.cs" Link="Shared\SpeciesTraitsTable.cs" />
+    <EmbeddedResource Include="..\FaunaPackBuilder\Data\tracos.tsv.gz" LogicalName="tracos.tsv.gz" />
     <Compile Include="..\FaunaPackBuilder\WikidataTraits.cs" Link="Shared\WikidataTraits.cs" />
   </ItemGroup>
 

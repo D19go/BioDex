@@ -123,6 +123,8 @@ internal static class Program
             }
             // Tamanho e peso (Wikidata) entram no catálogo salvo; falha de rede não derruba a geração.
             await WikidataTraits.FillAsync(catalog.Species, Log, CancellationToken.None);
+            // Massa, comprimento e dieta das bases abertas completam o que a Wikidata não tinha.
+            SpeciesTraitsTable.Fill(catalog.Species, Log);
             catalog.Country = country;
             catalog.State = state;
             catalog.ScientificClass = scientificClass;
@@ -152,7 +154,7 @@ internal static class Program
             Log($"Espécies sem imagens reabertas para nova tentativa: {reopened}.");
         }
 
-        var biomesComplete = await FillMissingBiomesAsync(gbif, catalog.Species, speciesDir, country, state, searchPages, deadline);
+        var biomesComplete = await FillMissingBiomesAsync(gbif, catalog.Species, speciesDir, country, state, searchPages, deadline, completeOutside);
 
         var pending = catalog.Species.Where(species => !File.Exists(SpeciesFile(speciesDir, species))).ToList();
         Log($"Progresso: {catalog.Species.Count - pending.Count}/{catalog.Species.Count} espécies; faltam {pending.Count}.");
@@ -257,6 +259,19 @@ internal static class Program
         return new CatalogState { Target = species.Count, Species = species };
     }
 
+    // Biomas pelas coordenadas das fotos locais; sem elas (espécie que só tem fotos de fora), usa as coordenadas
+    // de qualquer registro da espécie no estado, sem exigir foto nem licença (coordenada é só um fato).
+    static async Task<string> BiomesWithFallbackAsync(
+        GbifClient gbif, SpeciesInput species, IReadOnlyList<GbifOccurrence> localCandidates, string country, string state, bool completeOutside)
+    {
+        var biomes = BiomesOf(localCandidates);
+        if (biomes.Length > 0 || !completeOutside)
+            return biomes;
+
+        var records = await gbif.SearchCoordinatesAsync(species.ScientificName, country, state, 3, CancellationToken.None, species.GbifTaxonKey);
+        return BiomesOf(records);
+    }
+
     static string BiomesOf(IEnumerable<GbifOccurrence> occurrences) =>
         BiomeLocator.Describe(occurrences
             .Where(o => o.DecimalLatitude is not null && o.DecimalLongitude is not null)
@@ -264,7 +279,7 @@ internal static class Program
 
     // Packs antigos (salvos antes dos biomas): calcula só os biomas, sem baixar imagem nenhuma.
     static async Task<bool> FillMissingBiomesAsync(
-        GbifClient gbif, IReadOnlyList<SpeciesInput> catalog, string speciesDir, string country, string state, int searchPages, DateTime deadline)
+        GbifClient gbif, IReadOnlyList<SpeciesInput> catalog, string speciesDir, string country, string state, int searchPages, DateTime deadline, bool completeOutside)
     {
         var filled = 0;
         foreach (var species in catalog)
@@ -282,7 +297,7 @@ internal static class Program
             {
                 var candidates = await gbif.SearchImagesAsync(
                     species.ScientificName, country, state, Math.Min(searchPages, 5), CancellationToken.None, null, species.GbifTaxonKey);
-                saved.Species.Biomes = BiomesOf(candidates);
+                saved.Species.Biomes = await BiomesWithFallbackAsync(gbif, species, candidates, country, state, completeOutside);
                 SaveSpecies(speciesDir, saved);
                 filled++;
             }
@@ -318,7 +333,7 @@ internal static class Program
             species.ScientificName, stages[0].Country, stages[0].State, searchPages, CancellationToken.None, null, species.GbifTaxonKey);
 
         // Biomas pelas coordenadas das observações (com o polígono oficial do IBGE).
-        species.Biomes = BiomesOf(candidates);
+        species.Biomes = await BiomesWithFallbackAsync(gbif, species, candidates, country, state, completeOutside);
 
         var usedMedia = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var usedHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
