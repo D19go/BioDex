@@ -1,0 +1,56 @@
+name: Diagnostico tracos (temporario)
+on:
+  push:
+    paths: [".github/diag/**"]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bases abertas de tracos
+        shell: python
+        run: |
+          import json, urllib.request, io, zipfile, csv, collections, sys
+          def get(url, binary=False):
+              req = urllib.request.Request(url, headers={"User-Agent": "diag"})
+              with urllib.request.urlopen(req, timeout=180) as r:
+                  data = r.read()
+              return data if binary else data.decode("utf-8", "replace")
+          for art in (4644424, 24572683, 3559887):
+              try:
+                  m = json.loads(get(f"https://api.figshare.com/v2/articles/{art}"))
+                  print("\n== figshare", art, m.get("title"), "| licença:", m.get("license", {}).get("name"))
+                  for f in m.get("files", []): print("  arquivo:", f["id"], f["name"], f["size"], f["download_url"])
+              except Exception as e: print("figshare", art, "erro", e)
+          alvo = {}
+          for l in open(".github/diag/especies_pb.tsv", encoding="utf-8"):
+              n, g = l.rstrip("\n").split("\t"); alvo[n.lower()] = g
+          print("\nespécies PB:", collections.Counter(alvo.values()))
+          def olhar(nome, url, sep, col_nome, cols=None, zipname=None, enc="utf-8"):
+              print("\n=====", nome, url)
+              try:
+                  raw = get(url, True)
+                  if zipname or url.endswith(".zip") or raw[:2] == b"PK":
+                      z = zipfile.ZipFile(io.BytesIO(raw)); print("  zip:", z.namelist())
+                      n = zipname or [x for x in z.namelist() if x.lower().endswith((".csv", ".txt"))][0]
+                      raw = z.read(n)
+                  txt = raw.decode(enc, "replace")
+                  rd = csv.DictReader(io.StringIO(txt), delimiter=sep)
+                  rows = list(rd)
+                  print("  linhas:", len(rows)); print("  colunas:", rd.fieldnames)
+                  print("  exemplo:", {k: rows[0][k] for k in list(rows[0])[:40]})
+                  nomes = {}
+                  for r in rows:
+                      k = col_nome(r)
+                      if k: nomes[k.strip().lower()] = r
+                  hit = [n for n in alvo if n in nomes]
+                  print("  espécies PB encontradas:", len(hit), "de", len(alvo), collections.Counter(alvo[n] for n in hit))
+                  if cols:
+                      for c in cols:
+                          ok = sum(1 for n in hit if (nomes[n].get(c) or "").strip() not in ("", "NA", "NaN"))
+                          print("   preenchido", c, ok)
+              except Exception as e: print("  erro:", repr(e))
+          olhar("EltonTraits aves", "https://ndownloader.figshare.com/files/5631081", "\t", lambda r: r.get("Scientific"), ["BodyMass-Value", "Diet-Inv", "Diet-Fruit"], enc="latin-1")
+          olhar("EltonTraits mamiferos", "https://ndownloader.figshare.com/files/5631084", "\t", lambda r: r.get("Scientific"), ["BodyMass-Value", "Diet-Inv", "Diet-Fruit"], enc="latin-1")
+          olhar("AmphiBIO", "https://ndownloader.figshare.com/files/8828578", ",", lambda r: r.get("Species"), ["Body_mass_g", "Body_size_mm", "Arthro", "Vert", "Fruits"])
+          olhar("Amniote", "https://esapubs.org/archive/ecol/E096/269/Amniote_Database_Aug_2015.csv", ",", lambda r: (r.get("genus","") + " " + r.get("species","")), ["adult_body_mass_g", "adult_svl_cm", "maximum_longevity_y"])
