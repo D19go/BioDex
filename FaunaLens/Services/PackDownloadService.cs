@@ -153,7 +153,8 @@ public sealed class PackDownloadService : Service
             if (installed == 0)
                 throw new InvalidOperationException(lastError ?? "Nenhum pack foi instalado.");
 
-            AppSettings.SetRegionState(new RegionState(state.Region));
+            if (state.SetAsCurrentRegion)
+                AppSettings.SetRegionState(new RegionState(state.Region));
             var note = removed.Count > 0 ? $"\nPacks repetidos removidos: {string.Join(", ", removed.Distinct())}." : "";
             var done = $"Pack de {state.Region} ({state.Title}) instalado: {installed} de {state.Assets.Count} arquivo(s)." + note +
                 (lastError is null ? "" : $" Falhou em alguns ({lastError}).");
@@ -290,13 +291,14 @@ public sealed class PackDownloadService : Service
 // Único ponto que grava o pedido e inicia o serviço.
 public static class PackDownloadLauncher
 {
-    public static void Start(Context context, string region, string title, IEnumerable<PackPreviewAsset> assets)
+    public static void Start(Context context, string region, string title, IEnumerable<PackPreviewAsset> assets, bool setAsCurrentRegion = true)
     {
         PackDownloadStateStore.Save(FileSystem.PackDownloadStatePath, new PackDownloadState
         {
             Status = "queued",
             Region = region,
             Title = title,
+            SetAsCurrentRegion = setAsCurrentRegion,
             Assets = assets.Select(asset => new PackDownloadAsset { Name = asset.Name, Url = asset.Url, Size = asset.Size }).ToList(),
             Message = $"Baixando {region}...",
             Acknowledged = true,

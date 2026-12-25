@@ -16,6 +16,8 @@ public sealed class PackDownloadState
     public string Status { get; set; } = "queued";
     public string Region { get; set; } = "";
     public string Title { get; set; } = "";
+    // Falso no download de um estado escolhido à mão: o estado atual do aparelho (usado pelo download automático) não muda.
+    public bool SetAsCurrentRegion { get; set; } = true;
     public List<PackDownloadAsset> Assets { get; set; } = new();
     public int Percent { get; set; }
     public string Message { get; set; } = "";

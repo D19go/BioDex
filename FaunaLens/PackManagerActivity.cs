@@ -23,11 +23,16 @@ public sealed class PackManagerActivity : Activity
     Button? propertiesButton;
     CheckBox? autoCheck;
     TextView? message;
+    Button? otherStateButton;
+    Handler? uiHandler;
+    bool watching;
+    bool destroyed;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         ThemeController.Apply(this);
         base.OnCreate(savedInstanceState);
+        uiHandler = new Handler(Looper.MainLooper!);
         BuildUi();
         _ = RefreshPacksAsync();
     }
@@ -63,6 +68,16 @@ public sealed class PackManagerActivity : Activity
         packList.SetPadding(0, 16, 0, 16);
         content.AddView(packList);
 
+        otherStateButton = new Button(this) { Text = "Baixar pack de outro estado" };
+        otherStateButton.Click += (_, _) => _ = ChooseOtherStateAsync();
+        content.AddView(otherStateButton);
+
+        content.AddView(new TextView(this)
+        {
+            TextSize = 13,
+            Text = "Lista os estados que já têm pack pronto. O download continua em segundo plano e não muda o estado usado pelo download automático."
+        });
+
         deleteButton = new Button(this) { Text = "Excluir pack selecionado", Enabled = false };
         deleteButton.Click += (_, _) => RequestDelete();
         bottom.AddView(deleteButton);
@@ -94,6 +109,189 @@ public sealed class PackManagerActivity : Activity
         message = new TextView(this) { TextSize = 13 };
         message.SetPadding(0, 16, 0, 0);
         content.AddView(message);
+    }
+
+    // Consulta o catálogo, deixa escolher o estado e o grupo de animais e baixa em segundo plano.
+    async Task ChooseOtherStateAsync()
+    {
+        var current = PackDownloadStateStore.Load(FileSystem.PackDownloadStatePath);
+        if (current.IsActive(DateTime.UtcNow))
+        {
+            message!.Text = $"Já existe um download em andamento ({current.Region}). Espere terminar para baixar outro.";
+            WatchDownload();
+            return;
+        }
+
+        otherStateButton!.Enabled = false;
+        message!.Text = "Consultando os packs disponíveis...";
+        try
+        {
+            var offers = await PackPreviewDownloader.ListRegionsAsync(CancellationToken.None);
+            if (destroyed)
+                return;
+
+            if (offers.Count == 0)
+            {
+                message.Text = "Não consegui consultar os packs disponíveis. Verifique a conexão e tente de novo.";
+                return;
+            }
+
+            var installed = await InstalledGroupsByRegionAsync();
+            var choices = offers
+                .Select(offer => (Offer: offer, Options: offer.GroupOptions(GroupsOf(installed, offer.Region))))
+                .Where(item => item.Options.Count > 0)
+                .ToList();
+
+            if (choices.Count == 0)
+            {
+                message.Text = "Você já tem todos os packs disponíveis.";
+                return;
+            }
+
+            var labels = choices.Select(item =>
+            {
+                var complete = item.Options.FirstOrDefault(option => option.Title == PackGroups.All) ?? item.Options[0];
+                var megabytes = complete.TotalBytes / 1024d / 1024d;
+                var installedNote = GroupsOf(installed, item.Offer.Region).Count > 0 ? " (parcial instalado)" : "";
+                return $"{item.Offer.Region} – até {megabytes:0} MB{installedNote}";
+            }).ToArray();
+
+            message.Text = "";
+            new AlertDialog.Builder(this)
+                .SetTitle("Baixar pack de qual estado?")
+                .SetItems(labels, (_, args) => ChooseGroup(choices[args.Which].Offer.Region, choices[args.Which].Options))
+                .SetNegativeButton("Cancelar", (_, _) => { })
+                .Show();
+        }
+        catch (Exception ex)
+        {
+            message!.Text = $"Falha ao consultar os packs: {ex.Message}";
+        }
+        finally
+        {
+            otherStateButton!.Enabled = true;
+        }
+    }
+
+    void ChooseGroup(string region, IReadOnlyList<PackPreviewOffer> options)
+    {
+        if (options.Count == 1)
+        {
+            StartDownload(region, options[0]);
+            return;
+        }
+
+        var labels = options.Select(option =>
+        {
+            var megabytes = option.TotalBytes / 1024d / 1024d;
+            var name = option.Title == PackGroups.All ? "TODOS" : option.Title.ToUpperInvariant();
+            return $"{name} – cerca de {megabytes:0} MB";
+        }).ToArray();
+
+        new AlertDialog.Builder(this)
+            .SetTitle($"Pack de {region}")
+            .SetItems(labels, (_, args) => StartDownload(region, options[args.Which]))
+            .SetNegativeButton("Cancelar", (_, _) => { })
+            .Show();
+    }
+
+    void StartDownload(string region, PackPreviewOffer offer)
+    {
+        if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu &&
+            CheckSelfPermission(Android.Manifest.Permission.PostNotifications) != Permission.Granted)
+            RequestPermissions(new[] { Android.Manifest.Permission.PostNotifications }, 4107);
+
+        PackDownloadLauncher.Start(this, region, offer.Title, offer.Assets, setAsCurrentRegion: false);
+        message!.Text = $"Baixando o pack de {region} em segundo plano: 0%. Pode sair do app; o progresso aparece na notificação.";
+        WatchDownload();
+    }
+
+    // Mostra o andamento enquanto esta tela está aberta e atualiza a lista quando termina.
+    // O resultado fica "não visto" para a tela principal recarregar os packs ao voltar.
+    void WatchDownload()
+    {
+        if (watching)
+            return;
+
+        watching = true;
+        void Tick()
+        {
+            if (destroyed)
+            {
+                watching = false;
+                return;
+            }
+
+            var state = PackDownloadStateStore.Load(FileSystem.PackDownloadStatePath);
+            if (state.IsRunning)
+            {
+                if (state.NeedsResume(DateTime.UtcNow))
+                    PackDownloadLauncher.ResumeIfInterrupted(this);
+                else if (!string.IsNullOrEmpty(state.Message))
+                    message!.Text = state.Message;
+
+                uiHandler?.PostDelayed(Tick, 1000);
+                return;
+            }
+
+            watching = false;
+            if (state.HasResultToShow)
+            {
+                message!.Text = state.Status == "completed"
+                    ? state.Message
+                    : string.IsNullOrWhiteSpace(state.Message) ? "O download do pack falhou." : state.Message;
+                _ = RefreshPacksAsync();
+            }
+        }
+
+        uiHandler?.Post(Tick);
+    }
+
+    // Grupos (Todos, Aves...) já instalados, por região.
+    async Task<Dictionary<string, HashSet<string>>> InstalledGroupsByRegionAsync()
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var pack in await packManager.ListAsync())
+            {
+                var (group, packRegion) = PackGroups.OfPackName(pack.PackName);
+                var region = string.IsNullOrWhiteSpace(packRegion) ? pack.Region ?? "" : packRegion;
+                if (string.IsNullOrWhiteSpace(region))
+                    continue;
+
+                var key = result.Keys.FirstOrDefault(known => BrazilRegions.Same(known, region)) ?? region.Trim();
+                if (!result.TryGetValue(key, out var groups))
+                    result[key] = groups = new HashSet<string>();
+                groups.Add(group);
+            }
+        }
+        catch
+        {
+            // Sem a lista, oferece tudo.
+        }
+
+        return result;
+    }
+
+    static HashSet<string> GroupsOf(Dictionary<string, HashSet<string>> installed, string region)
+    {
+        var key = installed.Keys.FirstOrDefault(known => BrazilRegions.Same(known, region));
+        return key is not null ? installed[key] : new HashSet<string>();
+    }
+
+    protected override void OnResume()
+    {
+        base.OnResume();
+        // Voltando para a tela com um download em andamento, volta a mostrar o andamento.
+        if (PackDownloadStateStore.Load(FileSystem.PackDownloadStatePath).IsRunning)
+            WatchDownload();
+    }
+
+    protected override void OnDestroy()
+    {
+        destroyed = true;
+        base.OnDestroy();
     }
 
     async Task RefreshPacksAsync()

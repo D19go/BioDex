@@ -31,6 +31,17 @@ public class PackDownloadTests : IDisposable
     }
 
     [Fact]
+    public void CurrentRegionFlagDefaultsToTrueAndSurvivesSaving()
+    {
+        var path = Path.Combine(directory, "flag.json");
+        File.WriteAllText(path, "{\"Status\":\"running\",\"Region\":\"Bahia\"}");
+        Assert.True(PackDownloadStateStore.Load(path).SetAsCurrentRegion);
+
+        PackDownloadStateStore.Save(path, new PackDownloadState { Status = "queued", Region = "Bahia", SetAsCurrentRegion = false });
+        Assert.False(PackDownloadStateStore.Load(path).SetAsCurrentRegion);
+    }
+
+    [Fact]
     public void MissingFileGivesAnIdleState()
     {
         var loaded = PackDownloadStateStore.Load(Path.Combine(directory, "nao-existe.json"));
