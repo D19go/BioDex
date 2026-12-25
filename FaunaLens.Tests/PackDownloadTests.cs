@@ -33,6 +33,7 @@ public class PackDownloadTests : IDisposable
     [Fact]
     public void CurrentRegionFlagDefaultsToTrueAndSurvivesSaving()
     {
+        Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, "flag.json");
         File.WriteAllText(path, "{\"Status\":\"running\",\"Region\":\"Bahia\"}");
         Assert.True(PackDownloadStateStore.Load(path).SetAsCurrentRegion);
