@@ -9,11 +9,20 @@ public static class PackGroups
     public const string All = "Todos";
 
     // Ordem de exibição na escolha do usuário.
-    public static readonly string[] DisplayOrder = { All, "Aves", "Mamíferos", "Répteis", "Anfíbios" };
+    public static readonly string[] DisplayOrder = { All, "Aves", "Mamíferos", "Répteis", "Anfíbios", "Insetos", "Aracnídeos" };
+
+    // Grupos que ficam fora do pack completo ("Todos" = vertebrados): são muitas espécies, então são baixados à parte.
+    public static readonly string[] OutsideAll = { "Insetos", "Aracnídeos" };
+
+    public static bool IsOutsideAll(string group) => OutsideAll.Contains(group);
+
+    // Texto do pack completo nas escolhas do usuário.
+    public static string Label(string group) => group == All ? "TODOS (vertebrados)" : group.ToUpperInvariant();
 
     static readonly (string Prefix, string Group)[] ClassNames =
     {
-        ("Aves", "Aves"), ("Mammalia", "Mamíferos"), ("Reptilia", "Répteis"), ("Amphibia", "Anfíbios")
+        ("Aves", "Aves"), ("Mammalia", "Mamíferos"), ("Reptilia", "Répteis"), ("Amphibia", "Anfíbios"),
+        ("Insecta", "Insetos"), ("Arachnida", "Aracnídeos")
     };
 
     // "Aves-Sao-Paulo-.faunapack" -> Aves; "FaunaPack-Sao-Paulo.faunapack" (ou qualquer outro nome) -> Todos.

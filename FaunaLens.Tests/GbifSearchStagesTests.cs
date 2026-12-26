@@ -35,4 +35,14 @@ public class GbifSearchStagesTests
         Assert.DoesNotContain("FOSSIL", GbifClient.AnyLiveBasis);
         Assert.DoesNotContain("FOSSIL", GbifClient.CollectionBasis);
     }
+
+    [Theory]
+    [InlineData("Arthropoda", "Insecta", "Insetos")]
+    [InlineData("Arthropoda", "Arachnida", "Aracnídeos")]
+    [InlineData("Arthropoda", "Malacostraca", "Invertebrados")]
+    [InlineData("Chordata", "Aves", "Aves")]
+    [InlineData("Chordata", "Squamata", "Répteis")]
+    [InlineData("", "Insecta", "")]
+    public void CatalogGroupSeparatesInsectsAndArachnids(string phylum, string className, string group) =>
+        Assert.Equal(group, GbifClient.GroupFor(phylum, className));
 }

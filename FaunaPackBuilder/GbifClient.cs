@@ -345,7 +345,14 @@ public sealed class GbifClient : IDisposable
             return "";
 
         if (!string.Equals(phylum, "Chordata", StringComparison.OrdinalIgnoreCase))
-            return "Invertebrados";
+        {
+            return (className ?? "").ToLowerInvariant() switch
+            {
+                "insecta" => "Insetos",
+                "arachnida" => "Aracnídeos",
+                _ => "Invertebrados"
+            };
+        }
 
         return (className ?? "").ToLowerInvariant() switch
         {
@@ -484,7 +491,9 @@ public sealed class GbifClient : IDisposable
         ["Testudines"] = 11418114,
         ["Crocodylia"] = 11493978,
         ["Amphibia"] = 131,
-        ["Actinopterygii"] = 204
+        ["Actinopterygii"] = 204,
+        ["Insecta"] = 216,
+        ["Arachnida"] = 367
     };
 
     // Répteis no GBIF: a chave de "Reptilia" (358) não tem registros; eles ficam em Squamata, Testudines e Crocodylia.
