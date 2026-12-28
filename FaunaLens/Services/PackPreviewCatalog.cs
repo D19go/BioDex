@@ -18,26 +18,34 @@ public sealed record PackPreviewOffer(string Tag, string Title, IReadOnlyList<Pa
     public string Region => PackPreviewCatalog.RegionOf(Title);
 
     // Opções para o usuário escolher: "Todos" (pack completo) e um item por grupo (Aves, Mamíferos...).
-    // Grupos já instalados não são oferecidos; com o pack completo instalado, não há o que oferecer.
+    // Grupos já instalados não são oferecidos; com o pack completo instalado, só os grupos fora dele (insetos, aracnídeos).
     // Release antiga sem pack completo: "Todos" baixa todos os arquivos dela.
     public IReadOnlyList<PackPreviewOffer> GroupOptions(IReadOnlySet<string>? installedGroups = null)
     {
         installedGroups ??= new HashSet<string>();
-        if (installedGroups.Contains(PackGroups.All))
-            return Array.Empty<PackPreviewOffer>();
+        var completeInstalled = installedGroups.Contains(PackGroups.All);
 
         var options = new List<PackPreviewOffer>();
         var complete = Assets.Where(asset => asset.Group == PackGroups.All).ToList();
         var groups = Assets.Where(asset => asset.Group != PackGroups.All).ToList();
 
-        if (complete.Count > 0)
-            options.Add(new PackPreviewOffer(Tag, PackGroups.All, complete));
-        else if (groups.Count > 1)
-            options.Add(new PackPreviewOffer(Tag, PackGroups.All, groups.Where(asset => !installedGroups.Contains(asset.Group)).ToList()));
+        // Release antiga sem pack completo: "Todos" junta os grupos dos vertebrados (insetos e aracnídeos ficam à parte).
+        var inAll = groups.Where(asset => !PackGroups.IsOutsideAll(asset.Group) && !installedGroups.Contains(asset.Group)).ToList();
+        if (!completeInstalled)
+        {
+            if (complete.Count > 0)
+                options.Add(new PackPreviewOffer(Tag, PackGroups.All, complete));
+            else if (groups.Count(asset => !PackGroups.IsOutsideAll(asset.Group)) > 1)
+                options.Add(new PackPreviewOffer(Tag, PackGroups.All, inAll));
+        }
 
         foreach (var name in PackGroups.DisplayOrder.Where(group => group != PackGroups.All))
         {
             if (installedGroups.Contains(name))
+                continue;
+
+            // Com o pack completo instalado, só faltam os grupos que ele não inclui (insetos e aracnídeos).
+            if (completeInstalled && !PackGroups.IsOutsideAll(name))
                 continue;
 
             var assets = groups.Where(asset => asset.Group == name).ToList();

@@ -197,7 +197,7 @@ public sealed class MainActivity : Activity
         var labels = options.Select(option =>
         {
             var megabytes = option.TotalBytes / 1024d / 1024d;
-            var name = option.Title == PackGroups.All ? "TODOS" : option.Title.ToUpperInvariant();
+            var name = PackGroups.Label(option.Title);
             return $"{name} – cerca de {megabytes:0} MB";
         }).ToArray();
 
