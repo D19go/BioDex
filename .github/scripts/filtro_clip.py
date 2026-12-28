@@ -125,7 +125,10 @@ def session(path):
 def embed_texts(models, out):
     from tokenizers import Tokenizer
 
+    import tokenizers
+
     tok = Tokenizer.from_file(os.path.join(models, "tokenizer.json"))
+    print("tokenizers", getattr(tokenizers, "__version__", "?"), [n for n in dir(tok) if not n.startswith("_")], file=sys.stderr)
     sess = session(os.path.join(models, "text_model.onnx"))
     names = [i.name for i in sess.get_inputs()]
     result = {"scale": LOGIT_SCALE, "groups": {}}
