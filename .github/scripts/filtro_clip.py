@@ -126,15 +126,15 @@ def embed_texts(models, out):
     from tokenizers import Tokenizer
 
     tok = Tokenizer.from_file(os.path.join(models, "tokenizer.json"))
-    tok.enable_truncation(max_length=77)
-    tok.enable_padding(length=77, pad_id=49407, pad_token="<|endoftext|>")
     sess = session(os.path.join(models, "text_model.onnx"))
     names = [i.name for i in sess.get_inputs()]
     result = {"scale": LOGIT_SCALE, "groups": {}}
     for group, prompts in GROUPS.items():
         vectors = []
         for prompt in prompts:
-            ids = np.array([tok.encode(prompt).ids], dtype=np.int64)
+            raw = tok.encode(prompt).ids[:77]
+            # Preenche com o token de fim de texto (49407); o modelo usa a primeira ocorrência do maior id.
+            ids = np.array([raw + [49407] * (77 - len(raw))], dtype=np.int64)
             feeds = {names[0]: ids}
             if len(names) > 1:
                 feeds[names[1]] = np.ones_like(ids)
