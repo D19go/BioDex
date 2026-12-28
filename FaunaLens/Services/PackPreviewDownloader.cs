@@ -37,6 +37,29 @@ public static class PackPreviewDownloader
         return null;
     }
 
+    // Todos os estados com pack pronto (um por estado). Vazio quando não foi possível consultar.
+    public static async Task<IReadOnlyList<PackPreviewOffer>> ListRegionsAsync(CancellationToken cancellationToken)
+    {
+        foreach (var url in new[] { PackPreviewCatalog.CatalogUrl, PackPreviewCatalog.ReleasesUrl })
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                var json = await Http.GetStringAsync(url, timeout.Token);
+                var offers = PackPreviewCatalog.ListRegions(json);
+                if (offers.Count > 0)
+                    return offers;
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Tenta a próxima fonte.
+            }
+        }
+
+        return Array.Empty<PackPreviewOffer>();
+    }
+
     // Baixa um arquivo para o caminho informado, avisando o total já baixado. Se o arquivo parcial já existe
     // (download interrompido), continua de onde parou (Range); se o servidor não aceitar, recomeça.
     public static async Task DownloadAsync(PackPreviewAsset asset, string path, Action<long> onBytes, CancellationToken cancellationToken)

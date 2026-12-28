@@ -39,6 +39,34 @@ public class PackPreviewCatalogTests
         Assert.Null(PackPreviewCatalog.FindForRegion("{}", "São Paulo"));
     }
 
+    [Fact]
+    public void ListsOneOfferPerRegionNewestFirstInAlphabeticalOrder()
+    {
+        var offers = PackPreviewCatalog.ListRegions(Releases);
+
+        Assert.Equal(new[] { "Paraná", "São Paulo" }, offers.Select(offer => offer.Region).ToArray());
+        Assert.Equal("packs-3", offers.Single(offer => offer.Region == "São Paulo").Tag);
+    }
+
+    [Fact]
+    public void ListRegionsSkipsReleasesWithoutPacksAndInvalidJson()
+    {
+        const string json = """
+        [
+          { "tag_name": "packs-9", "name": "FaunaPacks Bahia (100%)", "assets": [ { "name": "notas.txt", "browser_download_url": "https://x/n", "size": 1 } ] },
+          { "tag_name": "packs-8", "name": "FaunaPacks Bahia (50%)", "assets": [ { "name": "Aves-Bahia-.faunapack", "browser_download_url": "https://x/b", "size": 7 } ] },
+          { "tag_name": "packs-7", "name": "FaunaPacks Acre (100%)", "draft": true, "assets": [ { "name": "Aves-Acre-.faunapack", "browser_download_url": "https://x/a", "size": 7 } ] }
+        ]
+        """;
+
+        var offers = PackPreviewCatalog.ListRegions(json);
+
+        Assert.Single(offers);
+        Assert.Equal("packs-8", offers[0].Tag);
+        Assert.Empty(PackPreviewCatalog.ListRegions("{}"));
+        Assert.Empty(PackPreviewCatalog.ListRegions(""));
+    }
+
     [Theory]
     [InlineData("FaunaPacks São Paulo (100%)", "São Paulo")]
     [InlineData("FaunaPacks Brasil (5%)", "Brasil")]
