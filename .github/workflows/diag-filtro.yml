@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install onnxruntime tokenizers numpy pillow
+      - run: python -m pip install onnxruntime "tokenizers<1" numpy pillow
       - name: Baixar o CLIP genérico
         run: |
           mkdir -p models
