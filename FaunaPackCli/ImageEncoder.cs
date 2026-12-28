@@ -51,6 +51,19 @@ public sealed class ImageEncoder : IDisposable
         return data.ToArray();
     }
 
+    // Brilho médio (0 a 255) de uma imagem reduzida; serve para descartar fotos quase pretas.
+    public static double MeanLuminance(byte[] imageBytes)
+    {
+        using var source = SKBitmap.Decode(imageBytes) ?? throw new InvalidOperationException("Imagem inválida.");
+        using var small = source.Resize(new SKImageInfo(48, 48, SKColorType.Bgra8888, SKAlphaType.Opaque), SKFilterQuality.Low)
+            ?? throw new InvalidOperationException("Não foi possível reduzir a imagem.");
+        var pixels = small.Bytes;
+        double sum = 0;
+        for (var i = 0; i < 48 * 48; i++)
+            sum += 0.299 * pixels[i * 4 + 2] + 0.587 * pixels[i * 4 + 1] + 0.114 * pixels[i * 4];
+        return sum / (48 * 48);
+    }
+
     static float[] Preprocess(byte[] imageBytes)
     {
         using var source = SKBitmap.Decode(imageBytes) ?? throw new InvalidOperationException("Imagem inválida.");

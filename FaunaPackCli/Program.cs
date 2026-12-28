@@ -98,6 +98,23 @@ internal static class Program
         };
         using var encoder = new ImageEncoder(modelPath);
 
+        // Filtro de qualidade das fotos (CLIP genérico + frases): ligado quando os dois arquivos são informados.
+        // --only "Espécie A,Espécie B": limita a geração a essas espécies (só para testes do filtro).
+        var filterModel = Get(values, "filter-model", "");
+        var filterTexts = Get(values, "filter-texts", "");
+        PhotoFilter? photoFilter = null;
+        if (filterModel.Length > 0 || filterTexts.Length > 0)
+        {
+            if (!File.Exists(filterModel) || !File.Exists(filterTexts))
+                throw new FileNotFoundException("O filtro de imagens precisa de --filter-model e --filter-texts existentes.");
+            photoFilter = new PhotoFilter(new ImageEncoder(filterModel), ClipTexts.Parse(File.ReadAllText(filterTexts)));
+            Log("Filtro de imagens ligado: só animal vivo, visível e em primeiro plano.");
+        }
+
+        var only = Get(values, "only", "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         // Filtro pela chave da classe no GBIF: evita que as classes tragam as mesmas espécies.
         var classKeys = await gbif.ResolveClassKeysAsync(scientificClass);
         Log($"Classe {scientificClass}: chave(s) GBIF {string.Join(", ", classKeys)}.");
@@ -129,6 +146,12 @@ internal static class Program
             catalog.State = state;
             catalog.ScientificClass = scientificClass;
             File.WriteAllText(catalogPath, JsonSerializer.Serialize(catalog));
+        }
+
+        if (only.Count > 0)
+        {
+            catalog.Species = catalog.Species.Where(species => only.Contains(species.ScientificName)).ToList();
+            Log($"Limitado a {catalog.Species.Count} espécies (--only).");
         }
 
         Log($"Pack: {packName} | {catalog.Species.Count} espécies | até {imagesPerSpecies} imagens cada");
@@ -172,7 +195,7 @@ internal static class Program
             PackSpecies pack;
             try
             {
-                pack = await CollectAsync(gbif, encoder, species, country, state, searchPages, imagesPerSpecies, work, completeOutside);
+                pack = await CollectAsync(gbif, encoder, species, country, state, searchPages, imagesPerSpecies, work, completeOutside, photoFilter);
             }
             catch (HttpRequestException ex) when (IsGbifBusy(ex))
             {
@@ -322,9 +345,20 @@ internal static class Program
         int searchPages,
         int imagesPerSpecies,
         string work,
-        bool completeOutside = false)
+        bool completeOutside = false,
+        PhotoFilter? filter = null)
     {
         var result = new PackSpecies { Species = species };
+        // Com o filtro ligado, as fotos ficam em memória até o fim; depois se escolhem as melhores.
+        var held = new List<HeldPhoto>();
+        var acceptedCandidates = new List<ImageCandidate>();
+        var rejectedBy = new Dictionary<string, int>();
+        var attempts = 0;
+        var maxAttempts = imagesPerSpecies * 2;
+        var done = false;
+        bool Enough() => filter is null
+            ? result.SampleCount >= imagesPerSpecies
+            : attempts >= maxAttempts || acceptedCandidates.Count(item => item.Good >= filter.Texts.MinGood) >= imagesPerSpecies;
         var folder = Path.Combine(work, "references", species.Id);
         Directory.CreateDirectory(folder);
 
@@ -343,9 +377,9 @@ internal static class Program
         {
             if (stage > 0)
             {
-                if (result.SampleCount >= imagesPerSpecies)
+                if (Enough())
                     break;
-                Log($"  {species.CommonName}: {result.SampleCount}/{imagesPerSpecies} fotos; completando com registros de {(stages[stage].State.Length > 0 ? stages[stage].State : stages[stage].Country.Length > 0 ? "todo o país" : "todo o mundo")}.");
+                Log($"  {species.CommonName}: {(filter is null ? result.SampleCount : acceptedCandidates.Count)}/{imagesPerSpecies} fotos; completando com registros de {(stages[stage].State.Length > 0 ? stages[stage].State : stages[stage].Country.Length > 0 ? "todo o país" : "todo o mundo")}.");
                 candidates = await gbif.SearchImagesAsync(
                     species.ScientificName, stages[stage].Country, stages[stage].State, searchPages, CancellationToken.None, null, species.GbifTaxonKey);
             }
@@ -354,8 +388,11 @@ internal static class Program
             {
                 foreach (var media in occurrence.Media)
                 {
-                    if (result.SampleCount >= imagesPerSpecies)
-                        return result;
+                    if (Enough())
+                    {
+                        done = true;
+                        break;
+                    }
                     if (!GbifLicense.IsAllowed(media.License, allowBySa: false))
                         continue;
                     if (string.IsNullOrWhiteSpace(media.Identifier))
@@ -380,6 +417,24 @@ internal static class Program
                         var vector = encoder.Encode(thumbnail);
                         if (vector.Length != 512)
                             throw new InvalidOperationException($"Embedding inesperado: {vector.Length} dimensões.");
+
+                        if (filter is not null)
+                        {
+                            attempts++;
+                            var verdict = ImageFilter.Classify(filter.Texts, filter.Encoder.Encode(thumbnail));
+                            var reason = verdict.Rejected
+                                ? verdict.Reason
+                                : ImageFilter.IsTooDark(filter.Texts, ImageEncoder.MeanLuminance(thumbnail)) ? "escura" : "";
+                            if (reason.Length > 0)
+                            {
+                                rejectedBy[reason] = rejectedBy.GetValueOrDefault(reason) + 1;
+                                continue;
+                            }
+
+                            held.Add(new HeldPhoto(thumbnail, vector, occurrence, media));
+                            acceptedCandidates.Add(new ImageCandidate(held.Count - 1, vector, verdict.Good, occurrence.Key, media.Creator ?? occurrence.RightsHolder ?? ""));
+                            continue;
+                        }
 
                         // Depois das fotos guardadas, só o vetor é aproveitado; o arquivo nem é gravado.
                         if (result.References.Count >= PackLimits.MaxStoredImagesPerSpecies)
@@ -415,15 +470,69 @@ internal static class Program
                         Log($"  imagem ignorada: {ex.Message}");
                     }
                 }
+
+                if (done)
+                    break;
             }
 
+            if (done)
+                break;
         }
+
+        if (filter is not null)
+            FinishFiltered(result, species, filter, held, acceptedCandidates, rejectedBy, imagesPerSpecies, folder);
 
         // Nenhuma imagem porque o GBIF bloqueou os downloads: não grava a espécie como vazia, tenta de novo na continuação.
         if (result.SampleCount == 0 && transientFailures > 0)
             throw new HttpRequestException("downloads de imagem bloqueados pelo GBIF", null, System.Net.HttpStatusCode.TooManyRequests);
 
         return result;
+    }
+
+    sealed record PhotoFilter(ImageEncoder Encoder, ClipTexts Texts);
+
+    sealed record HeldPhoto(byte[] Thumbnail, float[] Vector, GbifOccurrence Occurrence, GbifMedia Media);
+
+    // Escolhe, entre as fotos aceitas, as que entram no vetor da espécie e as que ficam guardadas no pack.
+    static void FinishFiltered(
+        PackSpecies result,
+        SpeciesInput species,
+        PhotoFilter filter,
+        List<HeldPhoto> held,
+        List<ImageCandidate> accepted,
+        Dictionary<string, int> rejectedBy,
+        int imagesPerSpecies,
+        string folder)
+    {
+        var kept = ImageFilter.Keep(filter.Texts, accepted, imagesPerSpecies);
+        var references = ImageFilter.PickReferences(kept, PackLimits.MaxStoredImagesPerSpecies);
+
+        foreach (var candidate in references)
+        {
+            var photo = held[candidate.Id];
+            var index = result.References.Count + 1;
+            File.WriteAllBytes(Path.Combine(folder, $"{index}.jpg"), photo.Thumbnail);
+            result.Embeddings.Add(photo.Vector);
+            result.References.Add(new ReferenceImageInfo
+            {
+                Index = index,
+                File = $"images/{species.Id}/{index}.jpg",
+                GbifId = photo.Occurrence.Key,
+                SourceUrl = photo.Media.Identifier,
+                OccurrenceUrl = $"https://www.gbif.org/occurrence/{photo.Occurrence.Key}",
+                License = photo.Media.License,
+                Creator = photo.Media.Creator ?? photo.Occurrence.RightsHolder,
+                RightsHolder = photo.Media.RightsHolder ?? photo.Occurrence.RightsHolder,
+                Dataset = photo.Occurrence.DatasetName
+            });
+        }
+
+        var storedIds = references.Select(item => item.Id).ToHashSet();
+        foreach (var candidate in kept.Where(item => !storedIds.Contains(item.Id)))
+            result.AddExtra(candidate.Vector, held[candidate.Id].Occurrence.Key);
+
+        var reasons = rejectedBy.Count == 0 ? "nenhuma" : string.Join(", ", rejectedBy.OrderBy(item => item.Key).Select(item => $"{item.Key}={item.Value}"));
+        Log($"  {species.CommonName}: filtro de imagens | aceitas {accepted.Count}, no vetor {kept.Count}, guardadas {references.Count} | recusadas: {reasons}");
     }
 
     static int RunMerge(string[] args)

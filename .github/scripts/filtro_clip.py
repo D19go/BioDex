@@ -57,11 +57,6 @@ GROUPS = {
         "animal droppings",
         "a photo of feces on the ground",
     ],
-    "ovos": [
-        "a nest with eggs",
-        "bird eggs",
-        "a mass of eggs",
-    ],
     "especime": [
         "a museum specimen pinned on a board",
         "a stuffed taxidermy animal",
@@ -89,6 +84,13 @@ GROUPS = {
     ],
 }
 LOGIT_SCALE = 100.0
+# Limites calibrados com 4.081 fotos dos packs publicados (folhas de contato conferidas à mão):
+# acima deles quase tudo que o grupo pegou era realmente do tipo; abaixo, aparecem cobras no chão
+# "viradas" em pegada e animais vivos "viradas" em mortos.
+REJECT = {"morto": 0.50, "pegada": 0.60, "ossos": 0.50, "fezes": 0.45, "especime": 0.50, "desenho": 0.35, "sem_animal": 0.45}
+MIN_GOOD = 0.15      # probabilidade mínima do grupo "bom" (animal visível e em primeiro plano) para entrar sem sobra
+MIN_KEEP = 8         # espécies com poucas fotos boas completam com as melhores restantes até este número
+MIN_LUMINANCE = 15.0 # fotos quase pretas são descartadas
 MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
 STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
 
@@ -131,7 +133,8 @@ def embed_texts(models, out):
     print("tokenizers", getattr(tokenizers, "__version__", "?"), [n for n in dir(tok) if not n.startswith("_")], file=sys.stderr)
     sess = session(os.path.join(models, "text_model.onnx"))
     names = [i.name for i in sess.get_inputs()]
-    result = {"scale": LOGIT_SCALE, "groups": {}}
+    result = {"scale": LOGIT_SCALE, "reject": REJECT, "min_good": MIN_GOOD, "min_keep": MIN_KEEP,
+              "min_luminance": MIN_LUMINANCE, "groups": {}}
     for group, prompts in GROUPS.items():
         vectors = []
         for prompt in prompts:

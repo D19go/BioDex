@@ -43,3 +43,43 @@ jobs:
           echo "=====CSV====="
           cat diag.csv
           echo "=====FIM====="
+
+  e2e:
+    name: Geração de ponta a ponta com o filtro (poucas espécies)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Modelos (BioCLIP e CLIP genérico) e frases
+        run: |
+          python -m pip install onnxruntime "tokenizers<1" numpy
+          mkdir -p model filtro
+          curl -fsSL --retry 3 -o model/bioclip_image.onnx "https://huggingface.co/m3r1al/naturalist-bioclip-v1/resolve/main/image_encoder.onnx?download=true"
+          base="https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main"
+          curl -fsSL --retry 3 -o filtro/vision_model.onnx "$base/onnx/vision_model.onnx"
+          curl -fsSL --retry 3 -o filtro/text_model.onnx "$base/onnx/text_model.onnx"
+          curl -fsSL --retry 3 -o filtro/tokenizer.json "$base/tokenizer.json"
+          python .github/scripts/filtro_clip.py textos --models filtro --out filtro/textos.json
+      - name: Gerar o pack de teste
+        run: |
+          mkdir -p out work
+          dotnet run --project FaunaPackCli/FaunaPackCli.csproj -c Release -- \
+            --country BR --state "São Paulo" --class Mammalia --percent 100 --images 75 --pages 30 \
+            --min-occurrences 1 --complete-outside sim \
+            --only "Sapajus nigritus,Sapajus libidinosus,Panthera onca,Puma concolor,Myrmecophaga tridactyla,Alouatta guariba,Callithrix penicillata,Hydrochoerus hydrochaeris" \
+            --filter-model filtro/vision_model.onnx --filter-texts filtro/textos.json \
+            --model model/bioclip_image.onnx --output out/Teste-filtro.faunapack --work work 2>&1 | tee e2e.log | grep -v "imagem [0-9]*/" | tail -60
+      - name: Publicar o pack de teste para conferência
+        run: |
+          gh release delete diag-filtro -y --cleanup-tag -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          gh release create diag-filtro out/Teste-filtro.faunapack --prerelease --title "Teste do filtro (temporário)" --notes "Pack de teste; pode apagar." -R "$GITHUB_REPOSITORY"
