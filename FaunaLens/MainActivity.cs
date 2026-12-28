@@ -661,20 +661,14 @@ public sealed class MainActivity : Activity
         themeRow.AddView(themeSpinner, new LinearLayout.LayoutParams(0, -2, 2f));
         drawerContent.AddView(themeRow, new LinearLayout.LayoutParams(-1, -2));
 
-        var keepRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        keepRow.SetGravity(GravityFlags.CenterVertical);
-        keepRow.AddView(new TextView(this) { Text = "Fotos guardadas", TextSize = 15 }, new LinearLayout.LayoutParams(0, -2, 1f));
-        var keepSpinner = new Spinner(this);
-        keepSpinner.Adapter = new ArrayAdapter<string>(this, Android.Resource.Layout.SimpleSpinnerItem, PhotoRetention.Labels);
-        keepSpinner.SetSelection(PhotoRetention.IndexOf(AppSettings.GetPhotoKeepRecent()));
-        keepSpinner.ItemSelected += (_, args) => OnPhotoKeepSelected(args.Position);
-        keepRow.AddView(keepSpinner, new LinearLayout.LayoutParams(0, -2, 2f));
-        drawerContent.AddView(keepRow, new LinearLayout.LayoutParams(-1, -2));
-
         AddSection(drawerContent, "FaunaPacks");
         var importPackButton = new Button(this) { Text = "📦 Importar FaunaPack" };
         importPackButton.Click += async (_, _) => await PickPackAsync();
         drawerContent.AddView(importPackButton);
+
+        var historyButton = new Button(this) { Text = "🕘 Histórico" };
+        historyButton.Click += (_, _) => StartActivity(new Intent(this, typeof(HistoryActivity)));
+        drawerContent.AddView(historyButton);
 
         var managePackButton = new Button(this) { Text = "📚 Gerenciar FaunaPacks" };
         managePackButton.Click += (_, _) => StartManagePacks();
@@ -1476,8 +1470,8 @@ public sealed class MainActivity : Activity
         previewBitmap?.Dispose();
         previewBitmap = displayBitmap;
         pendingPath = path;
-        // Aplica a configuração de fotos guardadas: apaga as capturas antigas, a foto aberta fica sempre.
-        PhotoRetention.Apply(FileSystem.PhotoDirectory, AppSettings.GetPhotoKeepRecent(), path);
+        // A pasta interna é só um cache de trabalho (as 5 mais recentes); a foto da câmera é guardada na galeria ao tirar.
+        PhotoRetention.Apply(FileSystem.PhotoDirectory, PhotoRetention.KeepRecent, path);
 
         processedPhotoCount++;
         if (processedPhotoCount >= ReleaseEarlierPhotosAt)
@@ -1562,9 +1556,16 @@ public sealed class MainActivity : Activity
             return;
         }
 
+        // Guarda a foto tirada na galeria do aparelho (Imagens/FaunaLens), fora da pasta interna do app.
+        var capturedPath = pendingPath;
+        var savedToGallery = GalleryPhotoSaver.Save(this, capturedPath);
+
         try
         {
             LoadImageFromFile(pendingPath, "Foto capturada");
+            result!.Text = savedToGallery
+                ? $"Foto salva na galeria (Imagens/{GalleryPhotoSaver.FolderName})."
+                : "Não foi possível salvar a foto na galeria; ela fica só na pasta interna do app.";
         }
         catch (Exception ex)
         {
@@ -1584,17 +1585,6 @@ public sealed class MainActivity : Activity
             result!.Text = $"Falha ao instalar o FaunaPack: {ex.Message}";
             UpdateEngineStatus();
         }
-    }
-
-    void OnPhotoKeepSelected(int index)
-    {
-        var keep = PhotoRetention.ValueAt(index);
-        if (keep == AppSettings.GetPhotoKeepRecent())
-            return;
-
-        AppSettings.SetPhotoKeepRecent(keep);
-        // Aplica logo na pasta, sem esperar a próxima foto.
-        PhotoRetention.Apply(FileSystem.PhotoDirectory, keep, pendingPath);
     }
 
     // Libera as fotos de referência de identificações anteriores. Remove as views antes, para nunca desenhar bitmap reciclado.
@@ -1670,6 +1660,9 @@ public sealed class MainActivity : Activity
         var outcome = new ScoreStore().Record(matches[0].Species);
         lastAwardedPoints = outcome.Earned;
         RecordTrailSighting(matches[0].Species, outcome);
+        SaveHistory(matches[0].Species, outcome);
+        // O card do jogador mostra o total novo na hora, sem esperar o app voltar para a tela.
+        RefreshPoints();
 
         // A tabela de pontos vai no próprio layout (scoreTable); o texto traz só avisos e critérios.
         BuildScoreTable(outcome);
@@ -1681,6 +1674,35 @@ public sealed class MainActivity : Activity
             lines.Add("Aviso: espécie perigosa. Não se aproxime.");
         lines.Add($"Pontuação acumulada: {outcome.Total}.");
         return "\n\n" + string.Join("\n", lines);
+    }
+
+    // Registra no histórico o animal, a miniatura da foto e os pontos ganhos nesta identificação.
+    void SaveHistory(Species species, ScoreOutcome outcome)
+    {
+        try
+        {
+            var id = Guid.NewGuid().ToString("N");
+            string? photo = null;
+            var log = new HistoryLog(FileSystem.HistoryDirectory);
+
+            if (previewBitmap is not null && previewBitmap.Width > 0 && previewBitmap.Height > 0)
+            {
+                Directory.CreateDirectory(FileSystem.HistoryDirectory);
+                var scale = 360f / Math.Max(previewBitmap.Width, previewBitmap.Height);
+                var width = Math.Max(1, (int)(previewBitmap.Width * scale));
+                var height = Math.Max(1, (int)(previewBitmap.Height * scale));
+                using var thumbnail = Android.Graphics.Bitmap.CreateScaledBitmap(previewBitmap, width, height, true)!;
+                photo = HistoryLog.PhotoNameFor(id);
+                using var stream = File.Create(log.PhotoPath(photo));
+                thumbnail.Compress(Android.Graphics.Bitmap.CompressFormat.Jpeg!, 85, stream);
+            }
+
+            log.Add(species.CommonName ?? "", species.ScientificName ?? "", outcome.Earned, DateTime.UtcNow, photo, id);
+        }
+        catch
+        {
+            // O histórico nunca atrapalha a identificação.
+        }
     }
 
     // Tabela da pontuação, no estilo de planilha: nome à esquerda, valor à direita, linhas separadas.

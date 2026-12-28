@@ -82,7 +82,8 @@ public sealed class PackPropertiesActivity : Activity
         AddText($"Identificador: {manifest.PackId}\nRegião: {region}\nCriado em: {created}");
 
         AddHeading("Resumo");
-        var embeddingSamples = pack.Entries.Sum(entry => Math.Max(entry.Species.ReferenceCount, entry.Species.ImagePaths.Count));
+        // Esta leitura não calcula o embedding: o total vem do species.json (fotos guardadas + só embedding).
+        var embeddingSamples = pack.Entries.Sum(entry => entry.References.Count + entry.ExtraSamples);
         var summary = $"{pack.Entries.Count} espécies · {totalImages} imagens guardadas · {embeddingSamples} fotos no embedding";
         summary += partial == 0
             ? $"\nTodas as espécies têm {target} imagens."
@@ -106,8 +107,8 @@ public sealed class PackPropertiesActivity : Activity
             var species = entry.Species;
             var name = string.IsNullOrWhiteSpace(species.CommonName) ? species.ScientificName : species.CommonName;
             var count = entry.Species.ImagePaths.Count;
-            // ReferenceCount = todas as fotos que entram no embedding (guardadas + só embedding).
-            var samples = Math.Max(entry.Species.ReferenceCount, count);
+            // Todas as fotos que entram no embedding: as guardadas mais as usadas só no embedding (sem arquivo).
+            var samples = entry.References.Count + entry.ExtraSamples;
             var line = new TextView(this) { TextSize = 15 };
             line.SetIncludeFontPadding(true);
             line.Text = $"{name}\n{species.ScientificName} · {count} {(count == 1 ? "imagem guardada" : "imagens guardadas")} · {samples} no embedding";

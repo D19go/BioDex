@@ -23,6 +23,7 @@ public sealed class PackManagerActivity : Activity
     CheckBox? autoCheck;
     TextView? message;
     Button? otherStateButton;
+    Button? deleteButton;
     Handler? uiHandler;
     bool watching;
     bool destroyed;
@@ -76,6 +77,10 @@ public sealed class PackManagerActivity : Activity
             TextSize = 13,
             Text = "Lista os estados que já têm pack pronto. O download continua em segundo plano e não muda o estado usado pelo download automático."
         });
+
+        deleteButton = new Button(this) { Text = "Excluir pack selecionado", Enabled = false };
+        deleteButton.Click += (_, _) => RequestDelete();
+        bottom.AddView(deleteButton);
 
         propertiesButton = new Button(this) { Text = "Propriedades do pack selecionado", Enabled = false };
         propertiesButton.Click += (_, _) => OpenProperties();
@@ -313,6 +318,7 @@ public sealed class PackManagerActivity : Activity
                     packList.AddView(BuildRow(pack, enabled.Contains(pack.PackId)));
             }
 
+            deleteButton!.Enabled = selectedPackId is not null;
             propertiesButton!.Enabled = selectedPackId is not null;
         }
         catch (Exception ex)
@@ -363,6 +369,42 @@ public sealed class PackManagerActivity : Activity
     {
         packManager.SetActivePackId(packId);
         message!.Text = "Pack escolhido para excluir e ver propriedades.";
+        _ = RefreshPacksAsync();
+    }
+
+    // Pede confirmação e apaga o pack escolhido (arquivos e vetores) do aparelho.
+    void RequestDelete()
+    {
+        var pack = packs.FirstOrDefault(x => x.PackId == selectedPackId);
+        if (pack is null)
+        {
+            message!.Text = "Escolha um pack primeiro.";
+            return;
+        }
+
+        new AlertDialog.Builder(this)
+            .SetTitle("Excluir FaunaPack?")
+            .SetMessage($"\"{pack.PackName}\" será apagado deste aparelho, com as imagens guardadas. " +
+                        "Não dá para desfazer; para ter o pack de novo, importe ou baixe outro.")
+            .SetPositiveButton("Excluir", (_, _) => DeletePack(pack))
+            .SetNegativeButton("Cancelar", (_, _) => { })
+            .Show();
+    }
+
+    void DeletePack(InstalledFaunaPack pack)
+    {
+        try
+        {
+            packManager.SetPackEnabled(pack.PackId, false);
+            packManager.Remove(pack.DirectoryPath);
+            selectedPackId = null;
+            message!.Text = $"Pack \"{pack.PackName}\" excluído. A tela principal recarrega os packs ao voltar.";
+        }
+        catch (Exception ex)
+        {
+            message!.Text = $"Não foi possível excluir o pack: {ex.Message}";
+        }
+
         _ = RefreshPacksAsync();
     }
 

@@ -21,6 +21,9 @@ public static class FileSystem
     // Trilhas: a que está em andamento e a última finalizada.
     public static string TrailDirectory => Path.Combine(Root, "trails");
 
+    // Histórico de identificações: history.json e uma miniatura por registro.
+    public static string HistoryDirectory => Path.Combine(Root, "history");
+
     public static string PhotoDirectory => Path.Combine(Root, "captures");
     public static string PackDownloadStatePath => Path.Combine(Root, "pack_download_state.json");
     public static string PackImportPath => Path.Combine(Root, "faunapack.install");
